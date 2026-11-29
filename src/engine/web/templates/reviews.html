@@ -13,7 +13,17 @@
     {% if not s.ready %}
     <div class="note warn">{{ icon('alert') }}<span>Finish the setup first: {% if not s.forecast %}save a forecast{% elif s.profile_status not in ('draft', 'confirmed') %}add a company profile{% else %}see Settings{% endif %}. <a href="/c/{{ s.client_id }}/settings">Open settings</a></span></div>
     {% else %}
+    {% if s.driver_problems %}<div class="note warn">{{ icon('alert') }}<span>{{ s.driver_problems|length }} driver{{ '' if s.driver_problems|length == 1 else 's' }} cannot be checked until fixed, so a review will be incomplete: {{ s.driver_problems|map('truncate', 90)|join('; ') }}. <a href="/c/{{ s.client_id }}/profile">Fix on Company profile</a></span></div>{% endif %}
     <form method="post" action="/c/{{ s.client_id }}/review" class="form" data-busy>
+      {% set total = s.forecast.months|length if s.forecast else 0 %}
+      <fieldset class="window">
+        <legend>What to review</legend>
+        <div class="window-options">
+          {% for n, label, hint in [(1, 'Next month', s.forecast.months[0]|month if total else ''), (3, 'Next quarter', (s.forecast.months[0]|month ~ ' – ' ~ s.forecast.months[2]|month) if total >= 3 else ''), (0, 'Whole forecast', (total ~ ' months') if total else '')] if n <= total %}
+          <label class="window-choice"><input type="radio" name="months" value="{{ n }}" {% if (window or 0) == n or (n == 0 and window and window >= total) %}checked{% endif %}><span><b>{{ label }}</b><small>{{ hint }}</small></span></label>
+          {% endfor %}
+        </div>
+      </fieldset>
       <div class="form-row">
         <label class="field">Signals
           <select name="scenario">

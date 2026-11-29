@@ -59,6 +59,15 @@ def test_nothing_new_costs_nothing_and_same_inputs_return_saved_run(tmp_path):
     assert second.calls == [] and {d.status for d in second.drivers} == {"unchanged"}
     carried = {(f.driver_id, f.family_id): f for f in second.findings}
     assert carried["el_nino", "bottles"].carried_from == first.reason_id
+    # The carried finding still points at the same sources, copied into the new run.
+    before = {r.id: r for r in first.references}
+    after = {r.id: r for r in second.references}
+    original = next(
+        f for f in first.findings if (f.driver_id, f.family_id) == ("el_nino", "bottles")
+    )
+    kept = carried["el_nino", "bottles"]
+    assert kept.citations and len(kept.citations) == len(original.citations)
+    assert [after[k].title for k in kept.citations] == [before[k].title for k in original.citations]
     assert {b.high for b in second.bands} == {b.high for b in first.bands}
     third = _run(client, store, pack, model=None)
     assert third.reason_id == second.reason_id and third.calls == []
@@ -276,3 +285,88 @@ def test_failed_search_is_named_and_never_called_nothing(tmp_path):
     assert any(g.startswith("could not check open news search") for g in run.gaps)
     ((_, prompt),) = model.prompts
     assert "SOURCES UNAVAILABLE THIS MONTH" in prompt and "limiting requests" in prompt
+
+
+# --------------------------------------------------------------------------- stacking guards
+
+
+def test_same_measured_effect_counts_once_and_judgment_is_capped_in_total(tmp_path):
+    from datetime import date
+
+    from engine.reason.adjust import bands
+    from engine.reason.forecast import load_forecast
+    from engine.reason.profile import load_profile
+    from engine.reason.schemas import Finding
+
+    client, (store, run_id) = make_client(tmp_path), seed_store(tmp_path)
+    view = load_forecast(client, store, load_profile(client), run_id)
+    april = [date(2027, 4, 1)]
+
+    def finding(fid, driver, low, high, tier, basis="", flags=()):
+        return Finding(
+            finding_id=fid,
+            driver_id=driver,
+            family_id="bottles",
+            channel="demand",
+            direction="up",
+            months=april,
+            low_pct=low,
+            high_pct=high,
+            tier=tier,
+            reasoning="x",
+            confidence="low",
+            basis=basis,
+            flags=list(flags),
+        )
+
+    same = "measured:bottles:2025-04"
+    four_regions = [finding(f"F{i}", f"cold_{i}", 2, 4.2, "measured", same) for i in range(1, 5)]
+    rows, _, notes = bands(view, four_regions, cap=10)
+    b1 = next(b for b in rows if b.series_id == "B1" and b.period == april[0])
+    assert (b1.low, b1.high) == (pytest.approx(102), pytest.approx(104.2))  # once, not 4x
+    assert any("same measured effect; counted once" in n for n in notes)
+
+    judged = [finding(f"J{i}", f"guess_{i}", 0, 6, "judgment") for i in range(1, 4)]
+    rows, _, notes = bands(view, judged, cap=10)
+    b1 = next(b for b in rows if b.series_id == "B1" and b.period == april[0])
+    assert b1.high == pytest.approx(110)  # 3 x 6% of judgment capped at 10% in total
+    assert any("capped at ±10%" in n for n in notes)
+
+    # A planner's own edit is a decision, not a guess: it is never capped or merged.
+    edited = [*judged, finding("E1", "planner", 0, 5, "judgment", flags=["edited_by_Asha"])]
+    rows, _, _ = bands(view, edited, cap=10)
+    b1 = next(b for b in rows if b.series_id == "B1" and b.period == april[0])
+    assert b1.high == pytest.approx(115)
+
+
+def test_measured_findings_record_their_basis(tmp_path):
+    client, (store, _) = make_client(tmp_path), seed_store(tmp_path)
+    run = _run(client, store, write_pack(tmp_path), FakeModel())
+    nino = next(f for f in run.findings if (f.driver_id, f.family_id) == ("el_nino", "bottles"))
+    assert nino.tier == "measured" and nino.basis == "measured:bottles:2025-04"
+    assert all(not f.basis for f in run.findings if f.tier != "measured")
+
+
+def test_signals_that_move_nothing_are_not_called_changes(tmp_path):
+    client, (store, _) = make_client(tmp_path), seed_store(tmp_path)
+    run = _run(client, store, write_pack(tmp_path), FakeModel())
+    only_alerts = run.model_copy(
+        update={"findings": [f for f in run.findings if f.channel != "demand"]}
+    )
+    result = outcome(only_alerts)
+    assert result.kind == "signals" and result.changes == 0 and result.signals >= 1
+    assert result.headline.startswith("No change to the demand forecast")
+    moving = outcome(run)
+    assert moving.kind == "changes" and moving.changes >= 1
+    assert "to the demand forecast, plus" in moving.headline
+
+
+def test_review_months_setting_limits_the_review(tmp_path):
+    client, (store, _) = make_client(tmp_path), seed_store(tmp_path)
+    reasoning = client.reasoning.model_copy(update={"review_months": 1})
+    client = client.model_copy(update={"reasoning": reasoning})
+    client._profile_dir = tmp_path / "config" / "clients"
+    run = _run(client, store, write_pack(tmp_path), FakeModel())
+    assert len(run.months) == 1 and all(len(f.months) == 1 for f in run.findings)
+    whole = _run(client, store, write_pack(tmp_path), FakeModel(), months=2)
+    assert len(whole.months) == 2 and whole.reason_id != run.reason_id

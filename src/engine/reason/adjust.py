@@ -5,13 +5,18 @@ Checks per finding (anything that fails is fixed visibly, never silently):
   * citations must be packet ids                               → unknown ids removed
   * sourced: the quote must really appear in a cited article   → else downgraded to judgment
   * measured: must cite a measured effect for that family      → else downgraded to judgment
+  * measured: that effect must exceed normal monthly noise       → else downgraded to judgment
+  * measured, dated (a holiday that moved): only its months and its direction
   * judgment: capped at ±max_judgment_pct
   * supply_risk / cost / already-in-forecast / tier none       → no quantity change
 New factors (from the open news scan) are stricter, because no driver vouches for them:
   * the quote must appear in a cited article or earlier finding → dropped otherwise
   * they cannot be "measured"                                   → downgraded to judgment
   * judgment is capped at ±max_new_factor_pct
-Bands: baseline × (1 + Σ low%) to baseline × (1 + Σ high%) per SKU-month, never below 0.
+Bands: baseline × (1 + Σ low%) to baseline × (1 + Σ high%) per SKU-month, never below 0,
+with two guards against stacking (planner-edited findings are exempt):
+  * findings resting on the same measured effect count once (their ranges merged, not summed)
+  * all AI-judgment findings together move a family-month by at most ±max_judgment_pct
 """
 
 from __future__ import annotations
@@ -83,20 +88,55 @@ def _validate(
     if tier == "sourced" and not _quoted(raw.quote, [k for k in cited if k[0] in "AS"], references):
         tier = "judgment"
         flags.append("quote_not_found_downgraded")
+    basis = ""
     if tier == "measured":
         match = [
             measured[key]
             for key in cited
             if key in measured and measured[key].get("family_id") == raw.family_id
         ]
+        # A measure with a fixed sign and months (a holiday that moved) supports only that
+        # direction, and only in those months.
+        up = raw.direction == "up" or (raw.direction != "down" and low + high >= 0)
+        if any(m.get("signed") for m in match):
+            same = [m for m in match if not m.get("signed") or (m["uplift_pct"] > 0) == up]
+            if len(same) < len(match):
+                flags.append("opposite_measure_ignored")
+            match = same
+        dated = [m for m in match if m.get("months")]
+        if dated:
+            allowed = {month for m in dated for value in m["months"] if (month := _month(value))}
+            if set(when) & allowed:
+                if not set(when) <= allowed:
+                    when = [month for month in when if month in allowed]
+                    flags.append("months_limited_to_measure")
+                match = dated
+            else:
+                match = [m for m in match if not m.get("months")]
         if not match:
             tier = "judgment"
             flags.append("measured_without_matching_measure_downgraded")
         else:
+            basis = "measured:" + "|".join(
+                sorted(
+                    f"{m['family_id']}:{','.join(m.get('periods') or [str(m['uplift_pct'])])}"
+                    for m in match
+                )
+            )
+            if not any(m.get("significant", True) for m in match):
+                # Inside ordinary month-to-month noise: real history, but no reliable size.
+                tier = "judgment"
+                flags.append("measured_effect_within_noise")
             limit = max(1.0, 1.5 * max(abs(m["uplift_pct"]) for m in match))
+            # (still applies after a noise downgrade: the history is the only size we have)
             if max(abs(low), abs(high)) > limit:
                 low, high = max(low, -limit), min(high, limit)
                 flags.append(f"capped_to_measured_{limit:g}pct")
+            if all(m.get("signed") for m in match):
+                kept = (max(low, 0.0), max(high, 0.0)) if up else (min(low, 0.0), min(high, 0.0))
+                if kept != (low, high):
+                    low, high = kept
+                    flags.append("range_kept_to_measured_direction")
     if tier == "judgment" and max(abs(low), abs(high)) > cap:
         low, high = max(low, -cap), min(high, cap)
         flags.append(f"judgment_capped_{cap:g}pct")
@@ -122,6 +162,8 @@ def _validate(
         confidence=raw.confidence,
         already_in_forecast=raw.already_in_forecast,
         flags=flags,
+        # Kept after a noise downgrade too, so copies of one effect are still counted once.
+        basis=basis,
     )
 
 
@@ -241,19 +283,59 @@ def active(finding: Finding) -> bool:
     )
 
 
+def _edited(finding: Finding) -> bool:
+    return any(flag.startswith("edited_by_") for flag in finding.flags)
+
+
+def _combine(items: list[Finding], cap: float | None) -> tuple[float, float, list[str], list[str]]:
+    """Total low/high % for one family-month, the finding ids counted, and notes."""
+    notes: list[str] = []
+    by_basis: dict[str, list[Finding]] = defaultdict(list)
+    plain: list[Finding] = []
+    for finding in items:
+        if finding.basis and not _edited(finding):
+            by_basis[finding.basis].append(finding)
+        else:
+            plain.append(finding)
+    low = high = j_low = j_high = 0.0
+    counted = [f.finding_id for f in plain]
+    for group in by_basis.values():
+        # One past effect, however many drivers cite it: merge the ranges, never add them.
+        g_low, g_high = min(f.low_pct for f in group), max(f.high_pct for f in group)
+        if all(f.tier == "judgment" for f in group):  # measured, but within noise
+            j_low, j_high = j_low + g_low, j_high + g_high
+        else:
+            low, high = low + g_low, high + g_high
+        counted += [f.finding_id for f in group]
+        if len(group) > 1:
+            notes.append(
+                f"{', '.join(sorted({f.driver_id for f in group}))} rest on the same measured "
+                "effect; counted once"
+            )
+    judged = [f for f in plain if f.tier == "judgment" and not _edited(f)]
+    rest = [f for f in plain if f not in judged]
+    low += sum(f.low_pct for f in rest)
+    high += sum(f.high_pct for f in rest)
+    j_low += sum(f.low_pct for f in judged)
+    j_high += sum(f.high_pct for f in judged)
+    if cap is not None and (j_low < -cap or j_high > cap):
+        notes.append(f"AI judgment findings together capped at ±{cap:g}%")
+        j_low, j_high = max(j_low, -cap), min(j_high, cap)
+    return low + j_low, high + j_high, counted, notes
+
+
 def bands(
-    view: ForecastView, findings: list[Finding]
+    view: ForecastView, findings: list[Finding], cap: float | None = None
 ) -> tuple[list[Band], list[FamilySummary], list[str]]:
     effects: dict[tuple[str, date], list[Finding]] = defaultdict(list)
     for finding in findings:
         if active(finding):
             for month in finding.months:
                 effects[finding.family_id, month].append(finding)
+    combined = {key: _combine(items, cap) for key, items in effects.items()}
     rows = []
     for row in view.rows:
-        applied = effects.get((row.family_id, row.period), [])
-        low = sum(f.low_pct for f in applied)
-        high = sum(f.high_pct for f in applied)
+        low, high, counted, _ = combined.get((row.family_id, row.period), (0.0, 0.0, [], []))
         rows.append(
             Band(
                 series_id=row.series_id,
@@ -262,7 +344,7 @@ def bands(
                 baseline=row.baseline,
                 low=max(0.0, row.baseline * (1 + low / 100)),
                 high=max(0.0, row.baseline * (1 + high / 100)),
-                finding_ids=[f.finding_id for f in applied],
+                finding_ids=counted,
             )
         )
     totals: dict[tuple[str, date], list[float]] = defaultdict(lambda: [0.0, 0.0])
@@ -281,10 +363,15 @@ def bands(
             for m in family.months
         ]
         families.append(family.model_copy(update={"months": months}))
-    stacked = [
+    notes = [
+        f"{family} {month:%Y-%m}: {note}"
+        for (family, month), (_, _, _, items) in sorted(combined.items())
+        for note in items
+    ]
+    notes += [
         f"{len(items)} drivers stack on {family} in {month:%Y-%m}; "
         "check they are not the same effect"
         for (family, month), items in effects.items()
         if len({f.driver_id for f in items}) >= 3
     ]
-    return rows, families, stacked
+    return rows, families, notes

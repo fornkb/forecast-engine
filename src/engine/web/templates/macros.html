@@ -8,6 +8,18 @@
 {%- else %}<span class="delta {{ 'up' if value >= 0 else 'down' }}">{{ '▲' if value >= 0 else '▼' }} {{ '%+.1f'|format(value) }}%</span> <span class="muted small">{{ suffix }}</span>{% endif %}
 {%- endmacro %}
 
+{% macro total(f) -%}
+{%- if f.mixed_units -%}
+<span class="split-units">{% for name, value in f.units %}{{ value|compact }} <small>{{ name }}</small>{{ ' + ' if not loop.last }}{% endfor %}</span>
+{%- else -%}
+{{ f.horizon_total|compact }} <small>{{ f.unit_label }}</small>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro unit_note(f) -%}
+{%- if f.mixed_units %} · {{ f.unit_label }} added together, not converted{% endif -%}
+{%- endmacro %}
+
 {% macro level_pill(level) -%}
 {% if level == 'bad' %}<span class="pill bad">Action needed</span>
 {% elif level == 'warn' %}<span class="pill warn">Needs attention</span>
@@ -26,7 +38,8 @@
       <div class="meta">
         {% if head.error %}<span class="pill bad">Config error</span>
         {% elif not head.enabled %}<span class="pill">Reasoning off</span>
-        {% elif head.ready %}<span class="pill good">{{ icon('check') }} Ready</span>
+        {% elif head.setup_complete %}<span class="pill good">{{ icon('check') }} Ready</span>
+        {% elif head.ready %}<span class="pill warn" title="{{ head.driver_problems|join('; ') }}">{{ head.driver_problems|length }} driver{{ '' if head.driver_problems|length == 1 else 's' }} need setup</span>
         {% else %}<span class="pill warn">Setup needed</span>{% endif %}
         <span class="pill plain">{{ head.granularity|title }} forecasts</span>
         {% if head.enabled %}<span class="pill plain">{{ head.provider }} · {{ head.model }}</span>{% endif %}

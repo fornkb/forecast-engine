@@ -30,7 +30,7 @@ ONCE PER CLIENT: onboarding                                        1–2 AI call
 
 EVERY MONTH, after `engine forecast`                               typically 0–2 AI calls
   1. forecast.py   pin the saved forecast; roll SKUs up into families           no AI
-  2. signals.py    each driver's sources, plus the open news scan                 no AI
+  2. signals.py    each driver's sources, the open news scan, the holiday check   no AI
   3.               change filter: drivers with nothing new keep last month's finding
   4. triage.py     screen articles with a small model, only if there are many    0–1 call
   5. reasoner.py   one call: changed drivers × families, plus OTHER NEWS          1 call
@@ -62,14 +62,38 @@ Most months nothing qualifies, and that is the expected answer. New factors are 
 checks (below). The planner can accept one and click **Add to watch list**, which adds it as a
 `topic_news` driver so later reviews track it. Turn the scan off with `sources.scan: false`.
 
+**The holiday dates check.** The base forecast learns each calendar month from past years. It
+handles holidays that fall in the same month every year, but not ones that move: when a holiday's
+buying lands in February one year and March the next, the forecast cannot see it. Every review
+therefore tests every public holiday of the company's main country (from the `holidays` package,
+offline, no AI) against the company's own sales:
+- For each holiday and each possible sales window (on the day, 1–4 weeks before, the week
+  after), Python works out how much of the holiday period fell in each month of each year, and
+  fits that against each family's monthly uplift versus the same month in other years.
+- A holiday counts only when the effect beats chance after allowing for everything tested
+  (Bonferroni over all holiday × window pairs) and shows in at least two product families
+  (when there are three or more). Months the watch list already explains by another event
+  (its analog months) are left out. The strongest holiday is taken out before the next is
+  tested, so holidays that move together are not counted twice.
+- For each forecast month, the expected shift is the measured effect × the difference between
+  this year's share of the holiday period and the average share in past years. Only shifts of
+  1% or more are passed on, as measured evidence tied to that month and that direction.
+
+Holidays without a measurable effect are never shown to the model, so a company whose sales
+ignore holidays gets nothing. When something is found, the model sees a **Holiday dates**
+driver and decides whether to apply it; Python keeps the finding to the measure's month and
+direction and within 1.5× its size. Turn the check off with `sources.calendar: false`. A
+festival the watch list already tracks (a `festival` driver) is skipped here.
+
 **Connectors** fetch the data:
 
 | Connector | Source | Key needed |
 | --- | --- | --- |
-| `news` | GDELT (headlines only) or Brave (with snippets) | GDELT: none; Brave: paid key |
+| `news` | GDELT (headlines only), Google News RSS (headlines, publisher, date) or Brave (with snippets) | GDELT and Google: none; Brave: paid key |
 | `weather` | Open-Meteo, ECMWF SEAS5 ensemble mean plus archive | Free for non-commercial use; companies need the commercial key |
 | `enso` | NOAA CPC discussion page | None |
 | `calendar` | `holidays` package or dates given in the profile | None, works offline |
+| `holidays` | the automatic holiday dates check: `holidays` package + the company's sales | None, works offline |
 
 Queries contain only public words from the profile, such as material names, regions and topics.
 No customer names or ERP numbers leave the system, and article URLs are citations that are
@@ -82,7 +106,7 @@ Python enforces each label:
 
 | Evidence tier | Meaning | Python's check |
 | --- | --- | --- |
-| measured | A number from the company's own sales history (e.g. "flavoured water ran +11.9% in the 2024 spring after the last El Niño") | Must cite that measure for that family. The size is capped at 1.5× the measured value. |
+| measured | A number from the company's own sales history (e.g. "flavoured water ran +11.9% in the 2024 spring after the last El Niño") | Must cite that measure for that family, and the measure must exceed normal month-to-month variation (below). The size is capped at 1.5× the measured value. A holiday measure also fixes the month and the direction. |
 | sourced | A sentence quoted from a stored article | The quote must really appear in the cited source, otherwise it becomes judgment. |
 | judgment | The model's own estimate | Capped at `max_judgment_pct` (default ±10%) and labelled as judgment. |
 | none / supply_risk / cost | A direction or an alert only | No quantity change. The oil-supply example lands here: cost and supply risk, not demand, unless prices pass through. |
@@ -93,6 +117,16 @@ Python enforces each label:
   may explain the *mechanism* from its own knowledge; the *fact* has to come from a source.
 - They cannot use the measured tier.
 - A judgment size is capped at `max_new_factor_pct` (default ±5%).
+
+**Measured means beyond normal variation.** Each family's sales wander from month to month
+anyway. Python measures how much (the spread of every single month against the same month in
+other years, measured the same way as an analog) and accepts a measured effect only when it
+exceeds about two standard errors: `2 × noise / √months`. A one-month analog therefore needs a
+large effect; several months in the same direction can show a smaller one. An effect inside the
+margin is still shown, labelled "within normal variation", and a finding citing it becomes AI
+judgment (still no larger than 1.5× the history). With three years of data, the Haveli sample
+measures the four-month duty drop (soybean −8.3%, margin ±5.4%) but not the one-month cold wave
+(mustard +4.2%, margin ±10%).
 
 More rules:
 - **Double counting:** the model sees "same month last year" for each family and must mark
@@ -255,11 +289,22 @@ never written.
 - **Monthly forecasts only.**
 - **Weather is regional model output,** not bias-corrected, compared with a reanalysis normal.
   Treat it as indicative.
-- **GDELT returns headlines only.** A "sourced" quote therefore has to come from a headline.
-  Brave gives snippets.
+- **GDELT and Google News return headlines only.** A "sourced" quote therefore has to come
+  from a headline. Brave gives snippets.
 - **GDELT limits each network to about one request every 5 seconds.** The engine spaces
   requests 6 seconds apart, retries twice, and then pauses news for 10 minutes with a clear
-  gap on each driver. Shared connections can be refused even at that pace; Brave avoids it.
+  gap on each driver. Some networks are refused even at that pace. Then set
+  `sources.news.provider: google` (no key) or `brave` (paid key).
+- **Google News RSS is for evaluation and demos.** It needs no key and answers quickly, but it
+  is a public feed, not a licensed API. Use a licensed provider such as Brave in production.
+- **Failed searches are never cached.** A source that failed is tried again on the next
+  review or estimate; only complete answers are kept (for `cache_hours`).
+- **The holiday check is national and statistical.** It uses the public holidays of the
+  company's first region's country, not regional holidays or company events. It needs at least
+  two full years of sales, and with three years a holiday is often measured from one year in
+  which it moved, so the size is uncertain (the likely range is shown). It compares with the
+  average of past years; a base model that copies last year more closely may need a bigger
+  correction than the check suggests.
 - **The band is advisory.** Stock policy and ERP publishing keep using the original forecast.
 - **The value is not proven yet.** Whether bands beat the plain forecast needs months of
   outcomes. Keep the run documents and compare once actuals arrive.

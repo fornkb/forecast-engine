@@ -19,6 +19,7 @@ import polars as pl
 import typer
 
 from engine.config import ClientProfile, ConfigError, list_clients, load_client
+from engine.config.envfile import load_env
 from engine.config.schema import quantile_column
 from engine.decide import report as decide_report
 from engine.decide.cost import add_decision_value_add, with_decision_costs
@@ -57,6 +58,13 @@ app = typer.Typer(
     no_args_is_help=True,
     help="ERP-native demand forecasting engine (Phase 0: baseline portfolio).",
 )
+
+
+@app.callback()
+def _startup() -> None:
+    """Runs before every command: read API keys from the project's .env file, if any."""
+    load_env()
+
 
 ClientOption = Annotated[str, typer.Option("--client", "-c", help="Client profile id.")]
 

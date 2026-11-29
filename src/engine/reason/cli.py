@@ -16,7 +16,7 @@ from rich.table import Table
 from engine.reason import store as records
 from engine.reason.llm import LLMError
 from engine.reason.outcome import outcome
-from engine.reason.profile import SCAN_ID, profile_path
+from engine.reason.profile import driver_label, profile_path
 from engine.reason.report import render_html, render_markdown, totals
 from engine.reason.run import Options, apply_override, run_onboarding, run_review
 from engine.reason.schemas import Override, ReasoningError, ReasonRun
@@ -55,7 +55,7 @@ def print_run(run: ReasonRun) -> None:
         detail = "; ".join(
             (s.summary if s.ok else f"{s.kind}: {s.error}")[:90] for s in state.signals
         )
-        name = "open news scan" if state.driver_id == SCAN_ID else state.driver_id
+        name = driver_label(state.driver_id) if state.driver_id.startswith("_") else state.driver_id
         table.add_row(name, status[state.status], detail or "–")
     console.print(table)
     if run.status == "dry_run":

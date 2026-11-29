@@ -60,7 +60,8 @@ def history_values(month: date, base: float) -> float:
     return base * (1.3 if month.month in (3, 4, 5) else 1.0) * lift
 
 
-def make_client(tmp_path: Path, **budget) -> ClientProfile:
+def make_client(tmp_path: Path, *, calendar: bool = False, **budget) -> ClientProfile:
+    """The holiday check is off unless a test asks for it, so older tests see only their drivers."""
     profile_file = tmp_path / "config" / "profiles" / "testwater.yaml"
     profile_file.parent.mkdir(parents=True, exist_ok=True)
     profile_file.write_text(yaml.safe_dump(PROFILE), encoding="utf-8")
@@ -79,7 +80,7 @@ def make_client(tmp_path: Path, **budget) -> ClientProfile:
                     "rates": {"big": {"input_per_m": 2, "output_per_m": 10}},
                 },
                 "budget": {"max_judgment_pct": 10, "triage_threshold": 12, **budget},
-                "sources": {"cache_hours": 0},
+                "sources": {"cache_hours": 0, "calendar": calendar},
             },
         }
     )
@@ -87,7 +88,9 @@ def make_client(tmp_path: Path, **budget) -> ClientProfile:
     return client
 
 
-def seed_store(tmp_path: Path, baseline: dict[str, float] | None = None) -> tuple[EngineStore, int]:
+def seed_store(
+    tmp_path: Path, baseline: dict[str, float] | None = None, values=history_values
+) -> tuple[EngineStore, int]:
     store = EngineStore("testwater", root=tmp_path / "stores")
     baseline = baseline or {"B1": 100.0, "B2": 50.0, "J1": 200.0}
     meta = {
@@ -116,7 +119,7 @@ def seed_store(tmp_path: Path, baseline: dict[str, float] | None = None) -> tupl
             "client_id": "testwater",
             "series_id": s,
             "period": m,
-            "quantity": history_values(m, baseline[s]),
+            "quantity": values(m, baseline[s]),
             "source_file": "t",
             "ingested_at": None,
         }

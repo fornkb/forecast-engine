@@ -1,0 +1,45 @@
+{# One cause (driver, holiday or new factor) across every family it touches. #}
+{% set g = cause %}
+{% set lead = g.lead %}
+<article class="cause {{ g.channels[0] }} {{ g.state }}{{ ' new' if g.new_factor }}" id="{{ g.key }}">
+  <header class="cause-head">
+    <div class="cause-title">
+      <h3>{{ g.title }}</h3>
+      <div class="cause-sub">{{ g.families|join(', ') }}{% if g.regions %} · {{ g.regions|join(', ') }}{% endif %}</div>
+    </div>
+    <div class="cause-pills">
+      {% if g.new_factor %}<span class="pill new" title="Found in the open news scan. No watched driver covers it, so its size is capped more tightly.">New factor</span>{% endif %}
+      {% for ch in g.channels %}<span class="pill {{ 'good' if ch == 'demand' else 'warn' }}">{{ CHANNEL_LABEL[ch] }}</span>{% endfor %}
+      {% for t in g.tiers %}<span class="pill plain">{{ TIER_LABEL[t] }}</span>{% endfor %}
+      {% if g.carried_from %}<span class="pill plain">Unchanged since {{ g.carried_from }}</span>{% endif %}
+      {% if g.state == 'dismissed' %}<span class="pill info">Dismissed</span>{% elif g.state %}<span class="pill info">{{ icon('check') }} Decided</span>{% endif %}
+    </div>
+  </header>
+  <div class="effect">{{ g.effect }}</div>
+  <p>{{ lead.reasoning }}</p>
+  {% if lead.quote %}<blockquote>“{{ lead.quote }}”</blockquote>{% endif %}
+
+  <div class="rows" role="table" aria-label="{{ g.title }} by family">
+    <div class="row head" role="row"><span role="columnheader">Family</span><span role="columnheader">Months</span><span class="r" role="columnheader">Change</span><span role="columnheader">Evidence</span><span></span></div>
+    {% for r in g.rows %}{% set f = r.finding %}{% set state = decision(f.flags) %}
+    <div class="row {{ state }}" id="{{ f.finding_id }}" role="row">
+      <span role="cell"><b>{{ r.family }}</b><small class="muted"> {{ f.finding_id }}{% if r.region %} · {{ r.region }}{% endif %}</small></span>
+      <span role="cell">{{ f.months|months }}</span>
+      <span class="r strong num" role="cell">{% if f.low_pct == 0 and f.high_pct == 0 %}<span class="muted">none</span>{% else %}{{ f.low_pct|pct }} to {{ f.high_pct|pct }}{% endif %}</span>
+      <span role="cell">{{ TIER_LABEL[f.tier] }} <small class="muted">· {{ f.confidence }}</small>{% if state %} <span class="pill info sm">{{ decision_label(f.flags) }}</span>{% endif %}</span>
+      <details class="edit">
+        <summary class="btn sm ghost" title="Change this family's range">{{ icon('edit') }} Edit</summary>
+        <form method="post" action="/c/{{ client_id }}/runs/{{ run.reason_id }}/findings/{{ f.finding_id }}" class="inline-form">
+          <input type="hidden" name="action" value="edit">
+          <label class="field">Low % <input name="low" type="number" step="0.1" value="{{ f.low_pct }}" required></label>
+          <label class="field">High % <input name="high" type="number" step="0.1" value="{{ f.high_pct }}" required></label>
+          <label class="field grow">Note <input name="note" maxlength="500" placeholder="Why, for the audit trail"></label>
+          <button class="sm">Save</button>
+        </form>
+      </details>
+    </div>
+    {% endfor %}
+  </div>
+
+  {% include "_cause_detail.html" %}
+</article>

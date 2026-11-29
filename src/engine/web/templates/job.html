@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
-{% if job.status == 'running' %}
+{% if state != 'failed' %}
 <section class="card job" data-job="{{ job.id }}">
   <div class="spinner" aria-hidden="true"></div>
   <h1>{{ job.label }}…</h1>

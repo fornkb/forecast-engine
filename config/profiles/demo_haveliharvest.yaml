@@ -1,0 +1,451 @@
+status: confirmed
+company:
+  name: Haveli Harvest Oils
+  summary: 'Indian edible-oil producer and packer serving northern India. Imported
+    oils are typically booked 6–10 weeks ahead, and shelf prices follow raw-material
+    costs within 2–4 weeks. Jaipur, New Delhi and Lucknow distributors account for
+    approximately 25%, 31% and 24% of volume respectively; modern trade accounts for
+    10% and the institutional desk for 11%. These are separate, non-overlapping channels,
+    and their shares are rounded to the nearest percent. The forecast already includes
+    normal seasonality: mustard peaks November–February; all oils peak before Diwali
+    and Holi, with a smaller Dussehra uplift; institutional tins follow weddings but
+    pause mid-December to mid-January; June–August is slow. Conditions after October
+    2026 are unknown.'
+  regions:
+  - id: rajasthan
+    name: Rajasthan
+    country: IN
+    latitude: 26.9124
+    longitude: 75.7873
+  - id: delhi_ncr
+    name: Delhi NCR
+    country: IN
+    latitude: 28.6139
+    longitude: 77.209
+  - id: haryana
+    name: Haryana
+    country: IN
+    latitude: 28.4595
+    longitude: 77.0266
+  - id: uttar_pradesh
+    name: Uttar Pradesh
+    country: IN
+    latitude: 26.8467
+    longitude: 80.9462
+  - id: madhya_pradesh
+    name: Madhya Pradesh
+    country: IN
+    latitude: 23.2599
+    longitude: 77.4126
+families:
+- id: mustard
+  name: Mustard oil
+  description: Kachi ghani mustard oil in retail packs and tins. Seed from Rajasthan,
+    Haryana and Madhya Pradesh is crushed in the company's Bharatpur expeller; most
+    annual purchases occur at the March–May harvest.
+  match:
+    item_group:
+    - MUST
+    item_prefix: []
+    series: []
+  inputs:
+  - Domestic mustard seed
+  - Bottles, pouches, jars and tins
+  regions:
+  - rajasthan
+  - delhi_ncr
+  - haryana
+  - uttar_pradesh
+  customers: All-six-family distributors and modern trade; the institutional desk
+    buys 15 kg tins.
+- id: palm
+  name: Refined palmolein
+  description: Refined palmolein in pouches and tins.
+  match:
+    item_group:
+    - PALM
+    item_prefix: []
+    series: []
+  inputs:
+  - Imported crude palm oil from Indonesia and Malaysia
+  - Pouches and tins
+  regions:
+  - rajasthan
+  - delhi_ncr
+  - haryana
+  - uttar_pradesh
+  customers: All-six-family distributors and modern trade; the institutional desk
+    buys 15 kg tins.
+- id: rice_bran
+  name: Rice bran oil
+  description: Rice bran oil in retail packs, refined in-house at Bharatpur from crude
+    oil sourced from rice mills in Punjab and Haryana.
+  match:
+    item_group:
+    - RICE
+    item_prefix: []
+    series: []
+  inputs:
+  - Crude rice bran oil from Punjab and Haryana rice mills
+  - Bottles and jars
+  regions:
+  - rajasthan
+  - delhi_ncr
+  - haryana
+  - uttar_pradesh
+  customers: All-six-family distributors and modern trade; not sold by the institutional
+    desk.
+- id: soybean
+  name: Refined soybean oil
+  description: Refined soybean oil in retail packs and tins.
+  match:
+    item_group:
+    - SOYA
+    item_prefix: []
+    series: []
+  inputs:
+  - Imported crude soybean oil
+  - Pouches, jars and tins
+  regions:
+  - rajasthan
+  - delhi_ncr
+  - haryana
+  - uttar_pradesh
+  customers: All-six-family distributors and modern trade; the institutional desk
+    buys 15 kg tins.
+- id: sunflower
+  name: Refined sunflower oil
+  description: Refined sunflower oil in retail packs.
+  match:
+    item_group:
+    - SUNF
+    item_prefix: []
+    series: []
+  inputs:
+  - Imported crude sunflower oil
+  - Pouches and jars
+  regions:
+  - rajasthan
+  - delhi_ncr
+  - haryana
+  - uttar_pradesh
+  customers: All-six-family distributors and modern trade; not sold by the institutional
+    desk.
+- id: vanaspati
+  name: Vanaspati
+  description: Vanaspati in pouches and tins, made from imported palm oil and palm
+    stearin from Indonesia and Malaysia, using the same supply as palmolein.
+  match:
+    item_group:
+    - VANA
+    item_prefix: []
+    series: []
+  inputs:
+  - Imported palm oil and palm stearin from Indonesia and Malaysia
+  - Pouches and tins
+  regions:
+  - rajasthan
+  - delhi_ncr
+  - haryana
+  - uttar_pradesh
+  customers: All-six-family distributors and modern trade; the institutional desk
+    buys 15 kg tins.
+drivers:
+- id: mustard_seed_supply
+  template: commodity_news
+  families:
+  - mustard
+  mechanism: Indian mustard seed availability and prices affect purchases, especially
+    during the March–May harvest, and can change mustard-oil shelf prices and demand.
+    Seed comes from Rajasthan, Haryana and Madhya Pradesh; state shares are not tracked.
+  params:
+    commodity: Indian mustard seed
+  enabled: true
+- id: rajasthan_mustard_weather
+  template: seasonal_weather
+  families:
+  - mustard
+  mechanism: Unusual rain or temperatures in Rajasthan could damage mustard crops
+    or disrupt harvests, tightening seed supply for the Bharatpur expeller.
+  params:
+    region: rajasthan
+  enabled: true
+- id: haryana_mustard_weather
+  template: seasonal_weather
+  families:
+  - mustard
+  mechanism: Unusual rain or temperatures in Haryana could damage mustard crops or
+    disrupt harvests, tightening seed supply for the Bharatpur expeller.
+  params:
+    region: haryana
+  enabled: true
+- id: madhya_pradesh_mustard_weather
+  template: seasonal_weather
+  families:
+  - mustard
+  mechanism: Unusual rain or temperatures in Madhya Pradesh could damage mustard crops
+    or disrupt harvests, tightening seed supply for the Bharatpur expeller.
+  params:
+    region: madhya_pradesh
+  enabled: true
+- id: soybean_oil_supply
+  template: commodity_news
+  families:
+  - soybean
+  mechanism: Changes in South American crude soybean oil supply or prices can change
+    booking costs and subsequent soybean-oil prices and demand.
+  params:
+    commodity: crude soybean oil Argentina Brazil exports to India
+  enabled: true
+- id: palm_oil_supply
+  template: commodity_news
+  families:
+  - palm
+  - vanaspati
+  mechanism: Changes in Indonesian or Malaysian palm oil and palm stearin supply or
+    prices can change costs and demand for both palmolein and vanaspati.
+  params:
+    commodity: crude palm oil and palm stearin Indonesia Malaysia exports to India
+  enabled: true
+- id: sunflower_oil_supply
+  template: commodity_news
+  families:
+  - sunflower
+  mechanism: Changes in Black Sea crude sunflower oil supply or prices can change
+    booking costs and subsequent sunflower-oil prices and demand.
+  params:
+    commodity: crude sunflower oil Black Sea exports to India
+  enabled: true
+- id: rice_bran_oil_supply
+  template: commodity_news
+  families:
+  - rice_bran
+  mechanism: Changes in crude rice bran oil availability or prices from Punjab and
+    Haryana rice mills can change the cost of in-house refining and the eventual shelf
+    price.
+  params:
+    commodity: crude rice bran oil Punjab Haryana India
+  enabled: true
+- id: black_sea_shipping
+  template: geopolitics_news
+  families:
+  - sunflower
+  mechanism: Black Sea conflict or shipping disruption could delay or raise the cost
+    of sunflower oil arriving at Kandla, affecting bookings and product availability.
+  params:
+    topic: Black Sea sunflower oil exports and shipping to India
+  enabled: true
+- id: indian_import_policy
+  template: policy_news
+  families:
+  - palm
+  - soybean
+  - sunflower
+  - vanaspati
+  - mustard
+  mechanism: Indian edible-oil duty changes can alter imported-oil and vanaspati feedstock
+    costs, availability and demand. Higher imported-oil prices can shift buyers to
+    mustard. The forecast does not include future duty changes.
+  params:
+    topic: India edible oil import duties and restrictions
+    analog_periods:
+    - 2024-10
+    - 2024-11
+    - 2024-12
+    - 2025-01
+    analog_label: Imported-oil sales fell from October 2024 through January 2025 after
+      the duty hike; some buyers switched to mustard.
+  enabled: true
+- id: import_policy_advance_buying
+  template: policy_news
+  families:
+  - palm
+  - soybean
+  - sunflower
+  - vanaspati
+  - mustard
+  mechanism: Distributors may buy ahead of announced edible-oil duty increases, temporarily
+    lifting sales before higher costs and prices take effect.
+  params:
+    topic: India edible oil import duties and announced increases
+    analog_periods: 2024-09
+    analog_label: September 2024 sales rose as distributors bought ahead of the duty
+      hike.
+  enabled: true
+- id: import_policy_duty_cut_recovery
+  template: policy_news
+  families:
+  - palm
+  - soybean
+  - sunflower
+  - vanaspati
+  - mustard
+  mechanism: A cut in Indian edible-oil import duties can reduce imported-oil and
+    feedstock costs and support recovery in imported-oil demand.
+  params:
+    topic: India edible oil import duty cuts
+    analog_periods: 2025-06
+    analog_label: Imported-oil sales recovered in June 2025 after the duty cut.
+  enabled: true
+- id: import_exchange_rate
+  template: topic_news
+  families:
+  - palm
+  - soybean
+  - sunflower
+  - vanaspati
+  mechanism: A weaker rupee can raise imported oil and palm-stearin costs even if
+    international prices are stable, affecting the imported-oil families and vanaspati.
+  params:
+    topic: USD INR exchange rate and Indian edible oil import costs
+  enabled: true
+- id: oil_price_substitution
+  template: market_news
+  families:
+  - mustard
+  - palm
+  - rice_bran
+  - soybean
+  - sunflower
+  - vanaspati
+  mechanism: 'Relative shelf-price changes shift buyers among oils: dearer imported
+    oils can move buyers to mustard, while caterers switch among palmolein, soybean
+    oil and vanaspati. Distributors may stock up before announced price rises.'
+  params:
+    topic: India retail edible oil prices and substitution between oils
+    analog_periods:
+    - 2024-10
+    - 2024-11
+    - 2024-12
+    - 2025-01
+    analog_label: Following the September 2024 import-duty hike, imported-oil sales
+      fell and some buyers switched to mustard.
+  enabled: true
+- id: foodservice_activity
+  template: market_news
+  families:
+  - mustard
+  - palm
+  - soybean
+  - vanaspati
+  mechanism: Unexpected changes in sweet-shop, caterer or namkeen-maker activity can
+    change institutional orders for 15 kg tins beyond the normal wedding-season pattern
+    already in the forecast.
+  params:
+    topic: North India sweet shops caterers and namkeen industry demand
+  enabled: true
+- id: mustard_cold_weather_demand
+  template: seasonal_weather
+  families:
+  - mustard
+  mechanism: Unusually cold weather in Rajasthan can lift mustard-oil demand beyond
+    the normal winter peak already in the forecast.
+  params:
+    region: rajasthan
+    analog_periods: 2024-01
+    analog_label: The January 2024 northern cold wave lifted mustard-oil sales.
+  enabled: true
+- id: delhi_mustard_cold_weather_demand
+  template: seasonal_weather
+  families:
+  - mustard
+  mechanism: Unusually cold weather in Delhi NCR can lift mustard-oil demand beyond
+    the normal winter peak already in the forecast.
+  params:
+    region: delhi_ncr
+    analog_periods: 2024-01
+    analog_label: The January 2024 northern cold wave lifted mustard-oil sales.
+  enabled: true
+- id: haryana_mustard_cold_weather_demand
+  template: seasonal_weather
+  families:
+  - mustard
+  mechanism: Unusually cold weather in Haryana can lift mustard-oil demand beyond
+    the normal winter peak already in the forecast.
+  params:
+    region: haryana
+    analog_periods: 2024-01
+    analog_label: The January 2024 northern cold wave lifted mustard-oil sales.
+  enabled: true
+- id: uttar_pradesh_mustard_cold_weather_demand
+  template: seasonal_weather
+  families:
+  - mustard
+  mechanism: Unusually cold weather in Uttar Pradesh can lift mustard-oil demand beyond
+    the normal winter peak already in the forecast.
+  params:
+    region: uttar_pradesh
+    analog_periods: 2024-01
+    analog_label: The January 2024 northern cold wave lifted mustard-oil sales.
+  enabled: true
+- id: foodservice_heat
+  template: seasonal_weather
+  families:
+  - mustard
+  - palm
+  - soybean
+  - vanaspati
+  mechanism: Unusual heat in Rajasthan can soften caterer demand for institutional
+    15 kg tins beyond the normal seasonal slowdown.
+  params:
+    region: rajasthan
+    analog_periods:
+    - 2024-05
+    - 2024-06
+    analog_label: May–June 2024 heat softened caterer tin sales in northern markets.
+  enabled: true
+- id: delhi_foodservice_heat
+  template: seasonal_weather
+  families:
+  - mustard
+  - palm
+  - soybean
+  - vanaspati
+  mechanism: Unusual heat in Delhi NCR can soften caterer demand for institutional
+    15 kg tins beyond the normal seasonal slowdown.
+  params:
+    region: delhi_ncr
+    analog_periods:
+    - 2024-05
+    - 2024-06
+    analog_label: May–June 2024 heat softened caterer tin sales in northern markets.
+  enabled: true
+- id: haryana_foodservice_heat
+  template: seasonal_weather
+  families:
+  - mustard
+  - palm
+  - soybean
+  - vanaspati
+  mechanism: Unusual heat in Haryana can soften caterer demand for institutional 15
+    kg tins beyond the normal seasonal slowdown.
+  params:
+    region: haryana
+    analog_periods:
+    - 2024-05
+    - 2024-06
+    analog_label: May–June 2024 heat softened caterer tin sales in northern markets.
+  enabled: true
+- id: uttar_pradesh_foodservice_heat
+  template: seasonal_weather
+  families:
+  - mustard
+  - palm
+  - soybean
+  - vanaspati
+  mechanism: Unusual heat in Uttar Pradesh can soften caterer demand for institutional
+    15 kg tins beyond the normal seasonal slowdown.
+  params:
+    region: uttar_pradesh
+    analog_periods:
+    - 2024-05
+    - 2024-06
+    analog_label: May–June 2024 heat softened caterer tin sales in northern markets.
+  enabled: true
+open_questions: []
+scan:
+- India edible oil prices, demand and substitution
+- Mustard seed harvests and supply in Rajasthan, Haryana and Madhya Pradesh
+- Crude rice bran oil supply from Punjab and Haryana rice mills
+- Palm oil and palm stearin, soybean oil and sunflower oil imports into India
+notes: ''

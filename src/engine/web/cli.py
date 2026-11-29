@@ -9,6 +9,8 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+from engine.config.envfile import load_env
+
 console = Console()
 LOCAL = {"127.0.0.1", "localhost", "::1"}
 
@@ -37,6 +39,9 @@ def serve(
             "[yellow]Preview mode:[/yellow] sample answers instead of the AI, on a copy of "
             "your data. No API key needed; nothing real is changed."
         )
+    loaded = load_env()
+    if loaded:
+        console.print(f"Read {', '.join(loaded)} from .env")
     app = create_app(preview=preview)
     console.print(f"Forecast reasoning at [bold]{url}[/bold]  (Ctrl+C or close window to stop)")
     if open_browser:

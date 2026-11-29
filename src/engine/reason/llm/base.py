@@ -89,6 +89,10 @@ def strict_schema(model: type[BaseModel]) -> dict:
         if "$ref" in node:
             return walk(copy.deepcopy(defs[node["$ref"].split("/")[-1]]))
         out = {key: walk(value) for key, value in node.items() if key not in _DROP}
+        if isinstance(node.get("properties"), dict):
+            # Keys of `properties` are field names, not schema keywords: a field may be
+            # called "description" or "title" and must never be dropped.
+            out["properties"] = {key: walk(value) for key, value in node["properties"].items()}
         if out.get("type") == "object" or "properties" in out:
             out["type"] = "object"
             out.setdefault("properties", {})
@@ -107,7 +111,7 @@ def parse_json(text: str, schema: type[T]) -> T:
     try:
         return schema.model_validate(json.loads(text))
     except (ValueError, ValidationError) as exc:
-        raise LLMError(f"invalid_structured_output: {str(exc)[:200]}") from None
+        raise LLMError(f"invalid_structured_output: {str(exc)[:600]}") from None
 
 
 def api_key(env_name: str | None) -> str:

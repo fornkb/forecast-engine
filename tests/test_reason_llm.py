@@ -6,13 +6,14 @@ import json
 from types import SimpleNamespace as NS
 
 import pytest
+from pydantic import BaseModel
 
 from engine.reason.config import LLMConfig, ModelRates
 from engine.reason.llm import get_client
 from engine.reason.llm.base import LLMError, strict_schema
 from engine.reason.llm.cost import cost
 from engine.reason.llm.replay import ReplayClient
-from engine.reason.schemas import ProfileDraftOut, ReasoningOut, Usage
+from engine.reason.schemas import ProfileDraftOut, ReasoningOut, TriageOut, Usage
 
 ANSWER = {
     "summary": "s",
@@ -230,3 +231,24 @@ def test_cost_uses_cached_rate_when_given():
     assert cost(
         usage, ModelRates(input_per_m=2, output_per_m=10, cached_input_per_m=0.2)
     ) == pytest.approx(1.2 + 0.08 + 1.0)
+
+
+@pytest.mark.parametrize("model", [ReasoningOut, ProfileDraftOut, TriageOut])
+def test_strict_schema_keeps_every_field_even_keyword_names(model):
+    """A field named like a schema keyword ("description") must still be sent and required."""
+
+    def check(schema: dict, pydantic_model) -> None:
+        fields = list(pydantic_model.model_fields)
+        assert list(schema["properties"]) == fields
+        assert schema["required"] == fields and schema["additionalProperties"] is False
+        for name, info in pydantic_model.model_fields.items():
+            inner = info.annotation
+            args = getattr(inner, "__args__", ())
+            target = args[0] if args else inner
+            if isinstance(target, type) and issubclass(target, BaseModel):
+                node = schema["properties"][name]
+                check(node.get("items", node), target)
+
+    check(strict_schema(model), model)
+    families = strict_schema(ProfileDraftOut)["properties"]["families"]["items"]
+    assert "description" in families["required"]

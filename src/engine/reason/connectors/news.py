@@ -1,4 +1,5 @@
-"""News search: GDELT (free, no key, titles only) or Brave (paid key, with snippets).
+"""News search: GDELT (free, no key, titles only), Google News RSS (free, no key,
+headlines with publisher and date) or Brave (paid key, with snippets).
 
 Queries are built only from public words in the driver template and profile
 (material names, regions, topics). No customer names or ERP numbers are sent.
@@ -12,8 +13,10 @@ import os
 import re
 import threading
 import time
+import xml.etree.ElementTree as ET
 from contextlib import suppress
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from html import unescape
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -22,6 +25,8 @@ from engine.reason.schemas import Article, Signal
 
 GDELT_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
 BRAVE_URL = "https://api.search.brave.com/res/v1/news/search"
+GOOGLE_URL = "https://news.google.com/rss/search"
+GOOGLE_GAP_SECONDS = 1.0  # polite spacing; Google News answers quickly
 _TRACKING = {"fbclid", "gclid", "mc_cid", "mc_eid", "msclkid"}
 # GDELT allows about one request every 5 seconds per client and answers bursts with HTTP 429.
 GDELT_GAP_SECONDS = 6.0
@@ -29,11 +34,13 @@ GDELT_GAP_SECONDS = 6.0
 GDELT_PAUSE_SECONDS = 600.0
 GDELT_LIMITED = (
     "GDELT news is limiting requests from this network. Wait about 10 minutes and try again, "
-    "or use the Brave news provider (sources.news.provider: brave)."
+    "or switch the client to another news provider (sources.news.provider: google or brave)."
 )
 _gdelt_lock = threading.Lock()
 _gdelt_last = 0.0
 _gdelt_paused_until = 0.0
+_google_lock = threading.Lock()
+_google_last = 0.0
 
 
 def canonical_url(value: object) -> str:
@@ -147,6 +154,75 @@ def _gdelt(query: str, source, ctx) -> list[Article]:
     return articles
 
 
+def _edition(source, country: str) -> tuple[str, str, str]:
+    """(hl, gl, ceid) for Google News, from the configured edition or the driver's country."""
+    edition = source.edition or (f"{country.upper()}:en" if country else "US:en")
+    gl, _, lang = edition.partition(":")
+    lang = lang or "en"
+    return f"{lang}-{gl}", gl, f"{gl}:{lang}"
+
+
+def _google(query: str, source, ctx, country: str = "") -> list[Article]:
+    global _google_last
+    hl, gl, ceid = _edition(source, country)
+    request = HttpRequest(
+        GOOGLE_URL,
+        {"q": f"{query} when:{source.lookback_days}d", "hl": hl, "gl": gl, "ceid": ceid},
+    )
+    if ctx.http is http_get:  # injected transports (tests, replays) need no pacing
+        with _google_lock:
+            wait = _google_last + GOOGLE_GAP_SECONDS - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            response = ctx.http(request, source.timeout_seconds)
+            _google_last = time.monotonic()
+        if response.status == 429:
+            raise ProviderError("Google News is limiting requests; try again in a few minutes.")
+        if response.status != 200:
+            raise ProviderError(f"HTTP {response.status} from {GOOGLE_URL}")
+    else:
+        response = get_ok(ctx.http, request, source.timeout_seconds)
+    try:
+        root = ET.fromstring(response.body)
+    except ET.ParseError as exc:
+        raise ProviderError(f"Google News: unreadable feed ({exc})") from None
+    articles = []
+    for item in root.iter("item"):
+        publisher = item.find("source")
+        name = clean(publisher.text if publisher is not None else "", 120)
+        title = clean(item.findtext("title"), 300)
+        if name and title.endswith(f" - {name}"):
+            title = title[: -len(name) - 3].rstrip()  # Google appends " - Publisher"
+        try:
+            url = canonical_url(item.findtext("link"))
+        except ValueError:
+            continue
+        published = None
+        with suppress(TypeError, ValueError, IndexError):
+            stamp = parsedate_to_datetime(item.findtext("pubDate") or "")
+            published = stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)
+        site = publisher.get("url", "") if publisher is not None else ""
+        if title:
+            articles.append(
+                Article(
+                    url=url,
+                    title=title,
+                    source=name or (urlsplit(site).hostname or "news.google.com"),
+                    published=published,
+                    country=gl,
+                )
+            )
+    return articles
+
+
+def _search(query: str, source, ctx, country: str = "") -> list[Article]:
+    if source.provider == "gdelt":
+        return _gdelt(query, source, ctx)
+    if source.provider == "google":
+        return _google(query, source, ctx, country)
+    return _brave(query, source, ctx)
+
+
 def _brave(query: str, source, ctx) -> list[Article]:
     token = os.environ.get(source.api_key_env)
     if not token:
@@ -194,11 +270,7 @@ def fetch(driver, ctx) -> list[Signal]:
     source = ctx.sources.news
     if source.provider == "none" or not driver.query:
         return []
-    found = (
-        _gdelt(driver.query, source, ctx)
-        if source.provider == "gdelt"
-        else _brave(driver.query, source, ctx)
-    )
+    found = _search(driver.query, source, ctx, str(driver.params.get("country") or ""))
     articles = dedupe(found)[: source.max_articles_per_driver]
     return [
         Signal(
@@ -217,11 +289,11 @@ def scan(driver, ctx) -> list[Signal]:
     source = ctx.sources.news
     if source.provider == "none":
         return []
-    search = _gdelt if source.provider == "gdelt" else _brave
+    country = str(driver.params.get("country") or "")
     signals, seen = [], set()
     for query in driver.params.get("queries", []):
         try:
-            found = dedupe(search(query, source, ctx))
+            found = dedupe(_search(query, source, ctx, country))
         except (ProviderError, ValueError) as exc:
             signals.append(
                 Signal(

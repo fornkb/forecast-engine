@@ -12,10 +12,11 @@ from datetime import UTC, date, datetime
 
 from engine.reason import store as records
 from engine.reason.adjust import active
+from engine.reason.causes import cause_of, region_words
 from engine.reason.forecast import UNASSIGNED, add_months, assign_family
 from engine.reason.outcome import Outcome, outcome
 from engine.reason.report import finding_title
-from engine.reason.schemas import CompanyProfile, ReasonRun
+from engine.reason.schemas import CompanyProfile, Finding, ReasonRun, Region
 from engine.store.duckdb_store import EngineStore
 
 DECISION_PREFIXES = ("accepted_by_", "edited_by_")
@@ -85,6 +86,17 @@ class ForecastOverview:
     models: dict[str, int]
     series: int
     group_label: str
+    # Horizon total per unit of measure, largest first. Units are never converted.
+    units: list[tuple[str, float]] = field(default_factory=list)
+
+    @property
+    def mixed_units(self) -> bool:
+        return len(self.units) > 1
+
+    @property
+    def unit_label(self) -> str:
+        """ "CTN" for one unit; "CTN + TIN" when different units are added together."""
+        return " + ".join(name for name, _ in self.units) if self.units else "units"
 
     @property
     def horizon_total(self) -> float:
@@ -162,6 +174,7 @@ def forecast_overview(
     data_until = max(total_actual) if total_actual else None
 
     by_month: dict[date, list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0, True])
+    units: dict[str, float] = defaultdict(float)
     by_group: dict[str, dict] = {}
     per_series: dict[str, dict] = {}
     models: Counter = Counter()
@@ -181,6 +194,7 @@ def forecast_overview(
         entry["months"][period] += value
         item = per_series.setdefault(series, {"total": 0.0, "model": row["model"]})
         item["total"] += value
+        units[str(dim.get(series, {}).get("uom") or "units")] += value
     for item in per_series.values():
         models[item["model"]] += 1
 
@@ -258,6 +272,7 @@ def forecast_overview(
         models=dict(models.most_common()),
         series=len(per_series),
         group_label="family" if profile and profile.families else "item group",
+        units=sorted(((k, round(v, 2)) for k, v in units.items()), key=lambda kv: -kv[1]),
     )
 
 
@@ -455,6 +470,229 @@ def family_impact(run: ReasonRun) -> list[dict]:
     return rows
 
 
+# --------------------------------------------------------------------- causes
+#
+# The model writes one finding per cause x family. People read one card per cause: the
+# weaker rupee once, not four times, and regional copies of one driver (the same crop
+# weather in three states) together.
+
+CHANNEL_ORDER = {"demand": 0, "supply_risk": 1, "cost": 2}
+
+
+def python_checks(flags: list[str]) -> list[str]:
+    """Flags set by Python's checks, without the planner's own decisions."""
+    return [f for f in flags if f != "dismissed" and not f.startswith(DECISION_PREFIXES)]
+
+
+def month_ranges(months: list[date]) -> str:
+    """[Feb, Mar, May 2027] -> "Feb–Mar 2027, May 2027"; runs across a year keep both years."""
+    ordered = sorted(set(months))
+    runs: list[list[date]] = []
+    for month in ordered:
+        if runs and add_months(runs[-1][-1], 1) == month:
+            runs[-1].append(month)
+        else:
+            runs.append([month])
+    parts = []
+    for run in runs:
+        first, last = run[0], run[-1]
+        if first == last:
+            parts.append(f"{first:%b %Y}")
+        elif first.year == last.year:
+            parts.append(f"{first:%b}–{last:%b %Y}")
+        else:
+            parts.append(f"{first:%b %Y} – {last:%b %Y}")
+    return ", ".join(parts)
+
+
+def _num(value: float) -> str:
+    return f"{value:.1f}".rstrip("0").rstrip(".")
+
+
+def effect_text(findings: list[Finding]) -> str:
+    """One line for a cause: "Up 3–9% in Mar 2027 · Down 3–9% in Feb 2027"."""
+    live = [f for f in findings if "dismissed" not in f.flags] or findings
+    moving = [f for f in live if f.low_pct or f.high_pct]
+    if not moving:
+        return "No quantity change"
+    up = [f for f in moving if f.low_pct >= 0]
+    down = [f for f in moving if f.high_pct <= 0]
+    mixed = [f for f in moving if f not in up and f not in down]
+
+    def span(low: float, high: float) -> str:
+        return f"{_num(low)}%" if low == high else f"{_num(low)}–{_num(high)}%"
+
+    def when(group: list[Finding]) -> str:
+        return month_ranges([m for f in group for m in f.months])
+
+    parts = []
+    if up:
+        low, high = min(f.low_pct for f in up), max(f.high_pct for f in up)
+        parts.append(f"Up {span(low, high)} in {when(up)}")
+    if down:
+        low, high = min(-f.high_pct for f in down), max(-f.low_pct for f in down)
+        parts.append(f"Down {span(low, high)} in {when(down)}")
+    if mixed:
+        low, high = min(f.low_pct for f in mixed), max(f.high_pct for f in mixed)
+        parts.append(f"{low:+.1f}% to {high:+.1f}% in {when(mixed)}")
+    return " · ".join(parts)
+
+
+def _moves(finding: Finding) -> bool:
+    """Changes the sales range, or would if it had not been dismissed."""
+    return (
+        finding.channel == "demand"
+        and not finding.already_in_forecast
+        and bool(finding.low_pct or finding.high_pct)
+    )
+
+
+def _flags_signal(finding: Finding) -> bool:
+    return not finding.already_in_forecast and finding.direction != "none"
+
+
+@dataclass
+class CauseRow:
+    finding: Finding
+    family: str
+    region: str = ""  # the region of a regional driver, when several were merged
+
+
+@dataclass
+class CauseGroup:
+    key: str  # anchor on the page
+    title: str
+    section: str  # changes | signals | settled
+    rows: list[CauseRow]
+    regions: list[str] = field(default_factory=list)
+
+    @property
+    def findings(self) -> list[Finding]:
+        return [row.finding for row in self.rows]
+
+    @property
+    def families(self) -> list[str]:
+        return list(dict.fromkeys(row.family for row in self.rows))
+
+    @property
+    def channels(self) -> list[str]:
+        found = {f.channel for f in self.findings}
+        return sorted(found, key=lambda c: CHANNEL_ORDER.get(c, 9))
+
+    @property
+    def tiers(self) -> list[str]:
+        return list(dict.fromkeys(f.tier for f in self.findings))
+
+    @property
+    def months(self) -> list[date]:
+        return sorted({m for f in self.findings for m in f.months})
+
+    @property
+    def directions(self) -> list[str]:
+        return list(dict.fromkeys(f.direction for f in self.findings))
+
+    @property
+    def new_factor(self) -> bool:
+        return any(f.new_factor for f in self.findings)
+
+    @property
+    def carried_from(self) -> str:
+        return next((f.carried_from for f in self.findings if f.carried_from), "")
+
+    @property
+    def effect(self) -> str:
+        return effect_text(self.findings)
+
+    @property
+    def lead(self) -> Finding:
+        """The finding that speaks for the card: the largest live effect."""
+        live = [f for f in self.findings if "dismissed" not in f.flags] or self.findings
+        return max(live, key=lambda f: max(abs(f.low_pct), abs(f.high_pct)))
+
+    @property
+    def notes(self) -> list[tuple[str, str, str]]:
+        """(finding id, family label, reasoning) when the families' reasons differ."""
+        if len({f.reasoning for f in self.findings}) <= 1:
+            return []
+        return [
+            (
+                row.finding.finding_id,
+                row.family + (f" · {row.region}" if row.region else ""),
+                row.finding.reasoning,
+            )
+            for row in self.rows
+        ]
+
+    @property
+    def citations(self) -> list[str]:
+        return list(dict.fromkeys(key for f in self.findings for key in f.citations))
+
+    @property
+    def checks(self) -> list[str]:
+        return list(dict.fromkeys(flag for f in self.findings for flag in python_checks(f.flags)))
+
+    @property
+    def open_ids(self) -> list[str]:
+        return [f.finding_id for f in self.findings if not decided(f.flags)]
+
+    @property
+    def state(self) -> str:
+        if all("dismissed" in f.flags for f in self.findings):
+            return "dismissed"
+        return "decided" if not self.open_ids else ""
+
+    @property
+    def magnitude(self) -> float:
+        live = [f for f in self.findings if "dismissed" not in f.flags]
+        return max((max(abs(f.low_pct), abs(f.high_pct)) for f in live), default=0.0)
+
+
+def cause_groups(run: ReasonRun, regions: list[Region] | None = None) -> list[CauseGroup]:
+    """The review's findings as one group per cause, changes first, then signals.
+
+    Causes are recorded on findings during the review; `regions` only matters for
+    reviews saved before that.
+    """
+    names = {family.family_id: family.name for family in run.families}
+    known = region_words(regions or [])
+    grouped: dict[str, CauseGroup] = {}
+    for finding in run.findings:
+        key, region = (
+            (finding.cause, finding.cause_region) if finding.cause else cause_of(finding, known)
+        )
+        group = grouped.setdefault(key, CauseGroup(f"cause-{key}", "", "", []))
+        family = names.get(finding.family_id, finding.family_id)
+        group.rows.append(CauseRow(finding, family, region))
+    for key, group in grouped.items():
+        drivers = {f.driver_id for f in group.findings}
+        if group.new_factor:
+            group.title = group.findings[0].new_factor
+        elif len(drivers) == 1:
+            group.title = finding_title(group.findings[0])  # one driver: its own name
+            for row in group.rows:
+                row.region = ""
+        else:  # regional copies of one driver
+            group.title = key.replace("-", " ").title()
+            group.regions = sorted({row.region for row in group.rows if row.region})
+        if any(_moves(f) for f in group.findings):
+            group.section = "changes"
+        elif any(_flags_signal(f) for f in group.findings):
+            group.section = "signals"
+        else:
+            group.section = "settled"
+    order = {"changes": 0, "signals": 1, "settled": 2}
+    return sorted(
+        grouped.values(),
+        key=lambda g: (
+            order[g.section],
+            -g.magnitude if g.section == "changes" else 0,
+            min(CHANNEL_ORDER.get(c, 9) for c in g.channels),
+            -len(g.rows),
+            g.title,
+        ),
+    )
+
+
 # --------------------------------------------------------------------- spending
 
 
@@ -534,6 +772,14 @@ def attention(status, overview: ForecastOverview | None, digest: ReviewDigest | 
                     f"{digest.open} finding{'s' if digest.open != 1 else ''} "
                     "waiting for a decision",
                     f"{base}/runs/{digest.run.reason_id}",
+                )
+            )
+        if digest.run.scenario:
+            items.append(
+                Attention(
+                    "info",
+                    "Last review used demo scenario data, not live sources",
+                    f"{base}/reviews",
                 )
             )
         if not digest.outcome.complete and digest.outcome.kind != "estimate":

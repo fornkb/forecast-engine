@@ -29,12 +29,12 @@
   <div class="kpi">
     <div class="label">{{ icon('reviews') }} Reviewed</div>
     <div class="value">{{ kpis.reviewed }} <small>of {{ kpis.active }}</small></div>
-    <div class="foot-note">Latest forecast checked against external factors</div>
+    <div class="foot-note">Latest forecast, every live source checked</div>
   </div>
   <div class="kpi accent">
-    <div class="label">{{ icon('reviews') }} Changes found</div>
+    <div class="label">{{ icon('reviews') }} Forecast changes</div>
     <div class="value">{{ kpis.changes }}</div>
-    <div class="foot-note">In the latest reviews{% if kpis.new_factors %}, {{ kpis.new_factors }} not on a watch list{% endif %}</div>
+    <div class="foot-note">In the latest reviews · {{ kpis.signals }} signal{{ '' if kpis.signals == 1 else 's' }} to watch{% if kpis.new_factors %} · {{ kpis.new_factors }} new factor{{ '' if kpis.new_factors == 1 else 's' }}{% endif %}</div>
   </div>
 </div>
 
@@ -94,14 +94,14 @@
       {% else %}No external-factor review yet.{% endif %}
     </div>
     <div class="stats">
-      <div><b>{% if v.forecast %}{{ v.forecast.horizon_total|compact }}{% else %}–{% endif %}</b>Next {{ v.forecast.months|length if v.forecast else '–' }} months
+      <div><b>{% if v.forecast %}{{ m.total(v.forecast) }}{% else %}–{% endif %}</b>Next {{ v.forecast.months|length if v.forecast else '–' }} months
         {% if v.forecast and v.forecast.change_pct is not none %}<span class="delta {{ 'up' if v.forecast.change_pct >= 0 else 'down' }}">{{ '%+.1f'|format(v.forecast.change_pct) }}%</span>{% endif %}</div>
       <div><b>{% if v.accuracy %}{{ v.accuracy.accuracy_pct }}%{% else %}–{% endif %}</b>Accuracy</div>
       <div><b>{% if v.digest %}{{ v.digest.open }}{% else %}–{% endif %}</b>Open decisions</div>
     </div>
     <div class="foot-row">
       <span>{% if v.digest %}Reviewed {{ v.digest.run.as_of|day }}{% elif v.forecast %}Forecast {{ v.forecast.cutoff|month }} data{% else %}No forecast{% endif %}</span>
-      <span>{% if v.digest and not v.digest.outcome.complete %}Incomplete review {% endif %}→</span>
+      <span>{% if v.review_state == 'scenario' %}Scenario only {% elif v.review_state == 'incomplete' %}Incomplete review {% elif v.review_state == 'stale' %}Older forecast {% endif %}→</span>
     </div>
   </a>
 {% endfor %}

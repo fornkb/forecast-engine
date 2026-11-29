@@ -22,18 +22,26 @@ from zoneinfo import ZoneInfo
 from engine.config.schema import ClientProfile
 from engine.reason import store as records
 from engine.reason.adjust import bands, check, check_new, effective, number
+from engine.reason.causes import tag as tag_causes
 from engine.reason.config import ReasoningConfig
 from engine.reason.connectors import Context, http_get
 from engine.reason.connectors.http import HttpTransport
 from engine.reason.connectors.scenario import ScenarioPack
-from engine.reason.forecast import ForecastView, latest_forecast_run, load_forecast
+from engine.reason.forecast import (
+    ForecastView,
+    latest_forecast_run,
+    limit_months,
+    load_forecast,
+)
 from engine.reason.llm import LLMClient, LLMError, Mode, get_client
 from engine.reason.llm.cost import cost, estimate_tokens
 from engine.reason.outcome import source_label
 from engine.reason.profile import (
+    CALENDAR_ID,
     SCAN_ID,
     _config_root,
     apply_answers,
+    calendar_driver,
     draft_profile,
     load_catalog,
     load_profile,
@@ -51,11 +59,12 @@ from engine.reason.schemas import (
     ReasoningError,
     ReasoningOut,
     ReasonRun,
+    Reference,
     TriageOut,
     Usage,
     digest,
 )
-from engine.reason.signals import collect, new_articles
+from engine.reason.signals import SETUP_KINDS, collect, new_articles
 from engine.reason.triage import SCAN_MECHANISM, apply_triage, prefilter, round_robin, triage_prompt
 from engine.reason.triage import SYSTEM as TRIAGE_SYSTEM
 from engine.store.duckdb_store import EngineStore
@@ -90,6 +99,9 @@ class Options:
     dry_run: bool = False
     full: bool = False
     as_of: date | None = None
+    # Months of the forecast to review (1 = next month, 3 = next quarter); None = the
+    # client's `review_months`, or every month when that is unset.
+    months: int | None = None
     http: HttpTransport = http_get
     client: LLMClient | None = None  # injected in tests
 
@@ -118,7 +130,11 @@ class _Caller:
                 schema=schema,
                 model=model,
                 max_output_tokens=self.config.llm.max_output_tokens,
-                effort=self.config.llm.effort,
+                effort=(
+                    (self.config.llm.triage_effort or self.config.llm.effort)
+                    if stage == "triage"
+                    else self.config.llm.effort
+                ),
                 name=stage,
             )
             usage, outcome, key = (
@@ -145,6 +161,11 @@ class _Caller:
         return result, call
 
 
+def _name(driver_id: str) -> str:
+    """A driver id in gap messages; the two automatic checks get plain names."""
+    return {SCAN_ID: "open news scan", CALENDAR_ID: "holiday dates check"}.get(driver_id, driver_id)
+
+
 def _carry(previous: ReasonRun | None, driver_ids: set[str], months: list[date]) -> list[Finding]:
     """Earlier findings for unchanged drivers, kept for months still in the horizon."""
     if previous is None:
@@ -162,6 +183,37 @@ def _carry(previous: ReasonRun | None, driver_ids: set[str], months: list[date])
                     }
                 )
             )
+    return kept
+
+
+def _keep_sources(
+    carried: list[Finding], previous: ReasonRun | None, references: dict[str, Reference]
+) -> list[Finding]:
+    """Copy the sources a carried finding cites into this run, under fresh ids.
+
+    Packet ids (A1, S2…) restart in every run, so an old "A3" would otherwise point at
+    whatever this run calls A3, or at nothing.
+    """
+    if previous is None or not carried:
+        return carried
+    old = {ref.id: ref for ref in previous.references}
+    counters: dict[str, int] = {}
+    for key in references:
+        counters[key[0]] = max(counters.get(key[0], 0), int(key[1:]))
+    renamed: dict[str, str] = {}
+    kept = []
+    for finding in carried:
+        citations = []
+        for key in finding.citations:
+            if key not in renamed:
+                ref = old.get(key)
+                if ref is None:
+                    continue
+                counters[key[0]] = counters.get(key[0], 0) + 1
+                renamed[key] = f"{key[0]}{counters[key[0]]}"
+                references[renamed[key]] = ref.model_copy(update={"id": renamed[key]})
+            citations.append(renamed[key])
+        kept.append(finding.model_copy(update={"citations": citations}))
     return kept
 
 
@@ -183,8 +235,15 @@ def run_review(
     profile = load_profile(client)
     catalog = load_catalog(client)
     drivers = resolve_all(profile, catalog)
+    # The holiday check runs every review, offline: moving holidays measured in sales.
+    holiday_check = calendar_driver(profile) if config.sources.calendar else None
+    if holiday_check is not None:
+        drivers = [*drivers, holiday_check]
     run_id = forecast_run_id or latest_forecast_run(store)
-    view: ForecastView = load_forecast(client, store, profile, run_id)
+    view: ForecastView = limit_months(
+        load_forecast(client, store, profile, run_id),
+        options.months or config.review_months,
+    )
 
     pack_path = _resolve_path(client, options.scenario or config.sources.scenario_pack)
     scenario = ScenarioPack(pack_path) if pack_path else None
@@ -229,7 +288,14 @@ def run_review(
 
     by_id = {d.id: d for d in drivers}
     scan_state = next((s for s in states if s.driver_id == SCAN_ID), None)
-    usable = [s for s in states if s.status in ("changed", "unchanged") and s is not scan_state]
+    usable = [
+        s
+        for s in states
+        if s.status in ("changed", "unchanged")
+        and s is not scan_state
+        # The holiday check goes to the model only when it measured something to assess.
+        and (s.driver_id != CALENDAR_ID or any(x.kind == "measured" and x.ok for x in s.signals))
+    ]
     if options.full or previous is None:
         assess = list(usable)
     else:
@@ -241,11 +307,19 @@ def run_review(
     )
     if scan_state is not None and scan_state.status == "unchanged" and not scan_assess:
         unchanged.append(SCAN_ID)
+    # A source that failed to answer makes the review incomplete; a measurement the
+    # profile's own setup prevents (e.g. mixed analog months) is a setup note instead.
     unavailable = [
         f"{source_label(state.driver_id, signal)}: {signal.error}"
         for state in states
         for signal in state.signals
-        if not signal.ok
+        if not signal.ok and signal.kind not in SETUP_KINDS
+    ]
+    setup_notes = [
+        f"{state.driver_id}: {signal.error}"
+        for state in states
+        for signal in state.signals
+        if not signal.ok and signal.kind in SETUP_KINDS
     ]
     llm = config.llm
     if not llm.model:
@@ -261,8 +335,10 @@ def run_review(
             llm.model,
             llm.triage_model,
             llm.effort,
+            llm.triage_effort,
             config.budget.model_dump(),
             config.sources.scan,
+            config.sources.calendar,
             options.full,
             scenario.name if scenario else None,
         ]
@@ -351,9 +427,7 @@ def run_review(
         scan=scan_input,
         unavailable=unavailable,
     )
-    not_assessed += [
-        f"{'open news scan' if d == SCAN_ID else d}: over the call budget" for d in skipped
-    ]
+    not_assessed += [f"{_name(d)}: over the call budget" for d in skipped]
 
     findings, quiet, references, summaries = [], [], {}, []
     families_by_driver = {d.id: d.families for d in drivers}
@@ -377,8 +451,7 @@ def run_review(
             references.update(packet.references)
             if result is None:
                 not_assessed += [
-                    f"{'open news scan' if d == SCAN_ID else d}: model call failed ({call.outcome})"
-                    for d in packet.driver_ids
+                    f"{_name(d)}: model call failed ({call.outcome})" for d in packet.driver_ids
                 ]
                 continue
             measured = _measured_index(packet.references, states)
@@ -408,15 +481,13 @@ def run_review(
                 gaps.append(f"ignored {len(result.data.new_factors)} new factors outside the scan")
             summaries.append(result.data.summary)
 
-    findings = number([*findings, *_carry(previous, set(unchanged), view.months)])
-    band_rows, families, stacked = bands(view, findings)
+    carried = _keep_sources(_carry(previous, set(unchanged), view.months), previous, references)
+    findings = tag_causes(number([*findings, *carried]), profile.company.regions)
+    band_rows, families, stacked = bands(view, findings, config.budget.max_judgment_pct)
     gaps += stacked
     gaps += [f"could not check {item}" for item in unavailable]
-    gaps += [
-        f"{'open news scan' if s.driver_id == SCAN_ID else s.driver_id}: no data this month"
-        for s in states
-        if s.status == "no_data"
-    ]
+    gaps += [f"setup: {item}" for item in setup_notes]
+    gaps += [f"{_name(s.driver_id)}: no data this month" for s in states if s.status == "no_data"]
     if view.unassigned:
         gaps.append(f"{len(view.unassigned)} SKUs match no family in the profile")
     status = (
@@ -456,13 +527,28 @@ def run_review(
 
 def apply_override(client: ClientProfile, store: EngineStore, override: Override) -> ReasonRun:
     """Planner accepts, edits or dismisses a finding: bands are recomputed, no model call."""
-    require_reasoning(client)
-    run = records.load_run(store, override.reason_id)
+    return apply_overrides(client, store, [override])
+
+
+def apply_overrides(
+    client: ClientProfile, store: EngineStore, overrides: list[Override]
+) -> ReasonRun:
+    """Several decisions on one review (e.g. every family of one cause), recomputed once."""
+    if not overrides:
+        raise ReasoningError("No finding was chosen.")
+    reason_id = overrides[0].reason_id
+    if any(override.reason_id != reason_id for override in overrides):
+        raise ReasoningError("Decisions must all belong to one review.")
+    config = require_reasoning(client)
+    run = records.load_run(store, reason_id)
     if run is None:
-        raise ReasoningError(f"Reasoning run {override.reason_id} not found")
-    if override.finding_id not in {f.finding_id for f in run.findings}:
-        raise ReasoningError(f"{override.finding_id} is not a finding in {run.reason_id}")
-    records.save_override(store, override)
+        raise ReasoningError(f"Reasoning run {reason_id} not found")
+    known = {f.finding_id for f in run.findings}
+    for override in overrides:  # check every one before saving any
+        if override.finding_id not in known:
+            raise ReasoningError(f"{override.finding_id} is not a finding in {run.reason_id}")
+    for override in overrides:
+        records.save_override(store, override)
     profile = load_profile(client)
     view = load_forecast(client, store, profile, run.forecast_run_id)
     original = [
@@ -478,7 +564,7 @@ def apply_override(client: ClientProfile, store: EngineStore, override: Override
         for f in run.findings
     ]
     findings = effective(original, records.overrides(store, run.reason_id))
-    band_rows, families, _ = bands(view, findings)
+    band_rows, families, _ = bands(view, findings, config.budget.max_judgment_pct)
     updated = run.model_copy(
         update={"findings": findings, "bands": band_rows, "families": families}
     )
@@ -510,11 +596,13 @@ def run_onboarding(
     if answers is not None:
         current = load_profile(client)
         draft, result = apply_answers(
-            client, store, model, config.llm.model, limit, current, answers
+            client, store, model, config.llm.model, limit, current, answers, config.llm.effort
         )
         stage = "onboard_answers"
     else:
-        draft, result = draft_profile(client, store, model, config.llm.model, limit, about)
+        draft, result = draft_profile(
+            client, store, model, config.llm.model, limit, about, config.llm.effort
+        )
         stage = "onboard"
     records.save_call(
         store,

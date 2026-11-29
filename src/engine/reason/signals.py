@@ -6,7 +6,8 @@ reasoning per family:
   * news     changed when an article URL appears that no earlier run has seen
   * enso     changed when the NOAA alert status changes
   * weather  changed when a month's temperature or rain anomaly moves a bucket
-  * calendar changed when festival months in the horizon change
+  * calendar changed when festival months in the horizon change, or when the
+             automatic holiday check finds a different set of moving holidays
   * measured changed when a measured effect moves by a full percent
 """
 
@@ -17,12 +18,20 @@ from datetime import date
 from engine.reason import store as records
 from engine.reason.connectors import CONNECTORS, NETWORK, Context, ProviderError
 from engine.reason.connectors.scenario import ScenarioPack
-from engine.reason.forecast import analog_uplift
+from engine.reason.forecast import analog_uplifts, month_noise
 from engine.reason.profile import ResolvedDriver
 from engine.reason.schemas import DriverState, ReasonRun, Signal, digest
 from engine.store.duckdb_store import EngineStore
 
 MAX_SEEN_URLS = 500
+# Analog months that moved by at least this much both up and down are not one effect
+# (set above typical month-to-month noise, so a noisy but real dip still counts).
+MIXED_PCT = 4.0
+# A measured effect must exceed this many standard errors of ordinary monthly noise.
+NOISE_SIGMAS = 2.0
+# Failures caused by the profile's own setup (mixed analog months, a country without a
+# holiday calendar): reported as setup notes, not as a source that failed this month.
+SETUP_KINDS = frozenset({"measured", "holidays"})
 
 
 def _rain_bucket(entry: dict) -> str:
@@ -84,12 +93,47 @@ def measured_from_params(driver: ResolvedDriver, ctx: Context) -> list[Signal]:
     if not months:
         return []
     label = driver.params.get("analog_label", "the analog months")
+    if isinstance(label, list):
+        label = ", ".join(str(x) for x in label)
     signals = []
     for family_id in driver.families:
-        measured = analog_uplift(ctx.history.get(family_id, {}), months)
-        if measured is None:
+        per_month = analog_uplifts(ctx.history.get(family_id, {}), months)
+        if not per_month:
             continue
-        uplift, used = measured
+        values = [u for _, u in per_month]
+        if max(values) >= MIXED_PCT and min(values) <= -MIXED_PCT:
+            # An average of a rise and a fall is no effect at all: say so instead.
+            detail = ", ".join(f"{m:%Y-%m} {u:+.1f}%" for m, u in per_month)
+            signals.append(
+                Signal(
+                    driver_id=driver.id,
+                    kind="measured",
+                    summary=f"{family_id}: not measured",
+                    data={"family_id": family_id},
+                    ok=False,
+                    error=(
+                        f"{family_id} moved in opposite directions in the listed months "
+                        f"({detail}); list months of one direction in analog_periods"
+                    ),
+                    source_ref="client sales history",
+                )
+            )
+            continue
+        uplift, used = round(sum(values) / len(values), 1), len(values)
+        # Is it more than ordinary month-to-month wandering? An average of n months
+        # wanders by noise / sqrt(n); an effect counts as measured beyond ~2 of those.
+        noise = month_noise(ctx.history.get(family_id, {}), set(months))
+        margin = None if noise is None else round(NOISE_SIGMAS * noise / used**0.5, 1)
+        significant = margin is None or abs(uplift) >= margin
+        if margin is None:
+            verdict = "normal variation could not be measured (too little history)"
+        elif significant:
+            verdict = f"beyond normal variation (±{margin:g}% for {used} month(s))"
+        else:
+            verdict = (
+                f"within normal variation (±{margin:g}% for {used} month(s)): "
+                "not a reliable measure of this effect"
+            )
         signals.append(
             Signal(
                 driver_id=driver.id,
@@ -97,9 +141,17 @@ def measured_from_params(driver: ResolvedDriver, ctx: Context) -> list[Signal]:
                 summary=(
                     f"Measured in this company's sales: {family_id} ran {uplift:+.1f}% in "
                     f"{label} ({', '.join(m.strftime('%Y-%m') for m in months)}) vs the same "
-                    f"months in other years, trend removed ({used} months)"
+                    f"months in other years, trend removed ({used} months); {verdict}"
                 ),
-                data={"family_id": family_id, "uplift_pct": uplift, "months_used": used},
+                data={
+                    "family_id": family_id,
+                    "uplift_pct": uplift,
+                    "months_used": used,
+                    "periods": [m.strftime("%Y-%m") for m, _ in per_month],
+                    "noise_pct": noise,
+                    "margin_pct": margin,
+                    "significant": significant,
+                },
                 source_ref="client sales history",
             )
         )
@@ -125,7 +177,9 @@ def _fetch(
     if cached is not None:
         return cached, True
     signals = CONNECTORS[name](driver, ctx)
-    if name in NETWORK:
+    # Only complete answers are cached: a failed search must be retried next time, not
+    # replayed from the cache for hours.
+    if name in NETWORK and all(signal.ok for signal in signals):
         records.cache_put(store, key, signals)
     return signals, False
 

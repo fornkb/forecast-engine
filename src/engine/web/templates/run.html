@@ -12,7 +12,7 @@
     <div class="meta">
       <span class="pill {{ 'good' if result.complete else 'warn' }}">{{ 'Every source checked' if result.complete else 'Incomplete' }}</span>
       {% if run.scenario %}<span class="pill warn">Demo scenario</span>{% endif %}
-      <span class="pill plain">Forecast run {{ run.forecast_run_id }} · {{ run.months[0]|month }} – {{ run.months[-1]|month }}</span>
+      <span class="pill plain">{{ 'Next month' if run.months|length == 1 else 'Next quarter' if run.months|length == 3 else (run.months|length ~ ' months') }}: {{ run.months[0]|month }}{% if run.months|length > 1 %} – {{ run.months[-1]|month }}{% endif %} · forecast run {{ run.forecast_run_id }}</span>
     </div>
   </div>
   <div class="actions">
@@ -49,20 +49,14 @@
     {% else %}<div class="value">No change</div><div class="foot-note">Forecast stands as it is</div>{% endif %}
   </div>
   <div class="kpi">
-    <div class="label">{{ icon('forecast') }} Demand findings</div>
-    <div class="value">{{ counts.get('demand', 0) }}</div>
-    <div class="foot-note">{{ result.new_factors }} new factor{{ '' if result.new_factors == 1 else 's' }} not on the watch list</div>
+    <div class="label">{{ icon('forecast') }} Changes to the forecast</div>
+    <div class="value">{{ result.changes }}</div>
+    <div class="foot-note">{% if changes %}<a href="#changes">Causes that move sales ↓</a>{% else %}Nothing moves the sales range{% endif %}</div>
   </div>
   <div class="kpi">
-    <div class="label">{{ icon('alert') }} Cost & supply alerts</div>
-    <div class="value">{{ counts.get('supply_risk', 0) + counts.get('cost', 0) }}</div>
-    <div class="foot-note">Flagged, without changing demand</div>
-  </div>
-  <div class="kpi">
-    <div class="label">{{ icon('flag') }} Decisions</div>
-    {% set total = digest.open + digest.decided %}
-    <div class="value">{{ digest.decided }} <small>of {{ total }}</small></div>
-    <div class="progress" style="margin-top:10px"><span style="width:{{ (100 * digest.decided / total) if total else 100 }}%"></span></div>
+    <div class="label">{{ icon('alert') }} Signals to watch</div>
+    <div class="value">{{ result.signals }}</div>
+    <div class="foot-note">{% if signals %}<a href="#signals">Cost, supply or direction only ↓</a>{% else %}None this month{% endif %}</div>
   </div>
   <div class="kpi">
     <div class="label">{{ icon('check') }} Sources checked</div>
@@ -71,21 +65,31 @@
   </div>
 </div>
 
+{% if changes %}
+<section class="card" id="changes">
+  <div class="card-head">
+    <div><h2>Changes to the demand forecast</h2><div class="sub">One card per cause, with each family it moves. Accept or dismiss the cause, or edit one family's range.</div></div>
+    {% set total = digest.open + digest.decided %}
+    <div class="small muted nowrap">{{ digest.decided }} of {{ total }} decided</div>
+  </div>
+  {% for cause in changes %}{% include "_cause.html" %}{% endfor %}
+</section>
+{% endif %}
 
 <section class="card flush">
   <div class="card-head"><div><h2>Impact by product family</h2><div class="sub">Next {{ run.months|length }} months. The what-if band is the forecast if the stated conditions hold; it is not a probability.</div></div></div>
   <div class="table-wrap" style="margin-top:12px">
   <table class="table">
-    <thead><tr><th>Family</th><th class="r">Forecast</th><th class="r">What-if band</th><th class="r">Range</th><th>Drivers</th><th></th></tr></thead>
+    <thead><tr><th>Family</th><th class="r">Forecast</th><th class="r">What-if band</th><th class="r">Range</th><th>Causes</th><th></th></tr></thead>
     <tbody>
-    {% for i in impact %}
+    {% for fam in families %}{% set i = impact[loop.index0] %}
       <tr>
         <td><span class="cell-title">{{ i.name }}</span><span class="cell-sub">{{ i.series }} SKUs</span></td>
         <td class="r strong">{{ i.baseline|num }}</td>
         <td class="r">{{ i.low|num }} – {{ i.high|num }}</td>
         <td class="r">{% if i.low_pct or i.high_pct %}<span class="range">{{ '%+.1f'|format(i.low_pct) }}% to {{ '%+.1f'|format(i.high_pct) }}%</span>{% else %}<span class="muted">no change</span>{% endif %}</td>
-        <td class="small">{{ i.drivers|map('title_id')|join(', ') or '–' }}</td>
-        <td class="r"><a class="small" href="#fam-{{ i.id }}">Details ↓</a></td>
+        <td class="small">{% for g in fam.causes %}<a href="#{{ g.key }}">{{ g.title }}</a>{{ ', ' if not loop.last }}{% else %}–{% endfor %}</td>
+        <td class="r"><a class="small" href="#fam-{{ i.id }}">Chart ↓</a></td>
       </tr>
     {% endfor %}
     </tbody>
@@ -93,14 +97,7 @@
   </div>
 </section>
 
-{% for fam in families %}
-{% set f = fam.summary %}
-<section class="card" id="fam-{{ f.family_id }}">
-  <div class="family-head">
-    <div><h2>{{ f.name }}</h2><div class="sub small muted">{{ f.series_count }} SKUs · {{ fam.findings|length }} finding{{ '' if fam.findings|length == 1 else 's' }}</div></div>
-    <div class="legend" aria-hidden="true"><span><i class="key"></i>Actual</span><span><i class="key forecast"></i>Forecast</span><span><i class="key whatif"></i>What-if band</span>
-      <span class="pill {{ 'good' if fam.moved else 'plain' }}">{{ 'Band applied' if fam.moved else 'Forecast unchanged' }}</span></div>
-  </div>
+{% macro family_body(fam) %}{% set f = fam.summary %}
   <figure class="chart" data-chart="{{ fam.chart.data }}">{{ fam.chart.svg }}<div class="tip" hidden></div></figure>
   <details class="more" style="margin-top:10px">
     <summary><span class="small muted">Month by month</span></summary>
@@ -117,19 +114,66 @@
     </table>
     </div>
   </details>
-  {% for finding in fam.findings %}{% include "_finding.html" %}{% else %}
-  <p class="muted small" style="margin-top:12px">No external factor changes this family's forecast this month.</p>
-  {% endfor %}
+  {% if fam.causes %}<div class="cause-links small"><span class="muted">Causes:</span> {% for g in fam.causes %}<a class="chip" href="#{{ g.key }}">{{ g.title }}</a>{% endfor %}</div>{% endif %}
+{% endmacro %}
+
+{% for fam in families if fam.moved %}{% set f = fam.summary %}
+<section class="card" id="fam-{{ f.family_id }}">
+  <div class="family-head">
+    <div><h2>{{ f.name }}</h2><div class="sub small muted">{{ f.series_count }} SKUs</div></div>
+    <div class="legend" aria-hidden="true"><span><i class="key"></i>Actual</span><span><i class="key forecast"></i>Forecast</span><span><i class="key whatif"></i>What-if band</span>
+      <span class="pill good">Band applied</span></div>
+  </div>
+  {{ family_body(fam) }}
 </section>
 {% endfor %}
+
+{% set still = families|rejectattr('moved')|list %}
+{% if still %}
+<section class="card">
+  <div class="card-head"><div><h2>Families with no change ({{ still|length }})</h2><div class="sub">Their forecast stands as it is. Open one to see its chart.</div></div>
+    <div class="legend" aria-hidden="true"><span><i class="key"></i>Actual</span><span><i class="key forecast"></i>Forecast</span></div></div>
+  {% for fam in still %}{% set f = fam.summary %}
+  <details class="fam" id="fam-{{ f.family_id }}">
+    <summary><b>{{ f.name }}</b> <span class="muted small">{{ f.series_count }} SKUs{% if fam.causes %} · {{ fam.causes|length }} signal{{ '' if fam.causes|length == 1 else 's' }}{% endif %}</span></summary>
+    {{ family_body(fam) }}
+  </details>
+  {% endfor %}
+</section>
+{% endif %}
+
+{% if signals %}
+<section class="card" id="signals">
+  <div class="card-head"><div><h2>Signals to watch</h2><div class="sub">Cost, supply risk and direction-only findings. They are flagged for planning and don't change the sales range. Open one for its reasons and sources.</div></div></div>
+  <div class="signals">
+  {% for g in signals %}
+    <details class="signal {{ g.channels[0] }} {{ g.state }}{{ ' new' if g.new_factor }}" id="{{ g.key }}">
+      <summary>
+        <span class="sig-title">{{ g.title }}{% if g.new_factor %} <span class="pill new sm">New factor</span>{% endif %}</span>
+        <span class="sig-pills">{% for ch in g.channels %}<span class="pill sm {{ 'good' if ch == 'demand' else 'warn' }}">{{ CHANNEL_LABEL[ch] }}</span>{% endfor %}{% if g.state == 'dismissed' %}<span class="pill sm info">Dismissed</span>{% elif g.state %}<span class="pill sm info">Decided</span>{% endif %}</span>
+        <span class="sig-meta">{{ g.families|join(', ') }}{% if g.regions %} · {{ g.regions|join(', ') }}{% endif %}</span>
+        <span class="sig-when">{{ g.months|months }}</span>
+      </summary>
+      <div class="sig-body">
+        <p>{{ g.lead.reasoning }}</p>
+        {% if g.lead.quote %}<blockquote>“{{ g.lead.quote }}”</blockquote>{% endif %}
+        <div class="small muted">{% for r in g.rows %}<span id="{{ r.finding.finding_id }}" class="sig-id">{{ r.finding.finding_id }} {{ r.family }}{% if r.region %} ({{ r.region }}){% endif %}: {{ r.finding.direction }}{% if decision(r.finding.flags) %}, {{ decision_label(r.finding.flags)|lower }}{% endif %}</span>{{ ' · ' if not loop.last }}{% endfor %}</div>
+        {% include "_cause_detail.html" %}
+      </div>
+    </details>
+  {% endfor %}
+  </div>
+</section>
+{% endif %}
 
 <div class="grid-even">
   <section class="card">
     <div class="card-head"><h2>Checked, no change</h2></div>
     <ul class="plain">
+      {% for g in settled %}<li><b>{{ g.title }}</b> ({{ g.families|join(', ') }}): {{ 'already in the forecast' if g.lead.already_in_forecast else 'no effect' }}. {{ g.lead.reasoning }}</li>{% endfor %}
       {% for q in run.quiet %}<li><b>{{ q.driver_id|title_id }}</b>: {{ q.reason }}</li>{% endfor %}
       {% if unchanged %}<li><b>{{ unchanged|map('title_id')|join(', ') }}</b>: nothing new since the last review. Earlier findings carried forward at no cost.</li>{% endif %}
-      {% if not run.quiet and not unchanged %}<li class="muted">–</li>{% endif %}
+      {% if not run.quiet and not unchanged and not settled %}<li class="muted">–</li>{% endif %}
     </ul>
   </section>
   <section class="card">
@@ -149,7 +193,7 @@
   <summary><h2>Sources ({{ run.references|selectattr('kind', 'ne', 'previous')|list|length }})</h2></summary>
   <ul class="plain small">
   {% for ref in run.references if ref.kind != 'previous' %}
-    <li><b>{{ ref.id }}</b> <span class="muted">[{{ ref.driver_id }}]</span>
+    <li><b>{{ ref.id }}</b> <span class="muted">[{{ ref.driver_id|title_id }}]</span>
       {% if ref.url.startswith('http://') or ref.url.startswith('https://') %}<a href="{{ ref.url }}" rel="noopener noreferrer" target="_blank">{{ ref.title[:160] }}</a>{% else %}{{ ref.title[:160] }}{% endif %}
       <span class="muted">{{ ref.source }}{% if ref.published %} · {{ ref.published }}{% endif %}</span></li>
   {% else %}<li class="muted">–</li>{% endfor %}

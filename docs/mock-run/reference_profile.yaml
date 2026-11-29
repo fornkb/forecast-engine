@@ -66,6 +66,8 @@ drivers:
     template: enso
     families: [palm_and_vanaspati, imported_soft_oils]
     mechanism: El Niño dries Southeast Asia and can cut palm oil output 6-12 months later, raising palm prices.
+  # The automatic holiday dates check now finds Diwali and Holi from the sales on its own, so a
+  # drafted profile does not need these two drivers. Kept here as the answer a planner would write.
   - id: diwali
     template: festival
     families: ["*"]

@@ -83,6 +83,11 @@ class ClientStatus:
     error: str = ""
 
     @property
+    def setup_complete(self) -> bool:
+        """Ready, and every driver in the profile resolves (no region or param errors)."""
+        return self.ready and not self.driver_problems
+
+    @property
     def ready(self) -> bool:
         return (
             self.enabled
@@ -108,7 +113,7 @@ def forecast_info(store: EngineStore) -> ForecastInfo | None:
     return ForecastInfo(run_id, info.get("created_at"), list(months or []), int(series or 0))
 
 
-def client_status(workspace: Workspace, client_id: str, detail: bool = True) -> ClientStatus:
+def client_status(workspace: Workspace, client_id: str) -> ClientStatus:
     try:
         client, store = workspace.load(client_id)
     except ConfigError as exc:
@@ -135,12 +140,12 @@ def client_status(workspace: Workspace, client_id: str, detail: bool = True) -> 
                 profile = load_profile(client)
                 status.profile_status = profile.status
                 status.families, status.drivers = len(profile.families), len(profile.drivers)
-                if detail:
-                    status.driver_problems = [
-                        f"{d.id}: {d.error}"
-                        for d in resolve_all(profile, load_catalog(client))
-                        if d.error
-                    ]
+                # Cheap (no network): every badge and dot reflects unresolved drivers.
+                status.driver_problems = [
+                    f"{d.id}: {d.error}"
+                    for d in resolve_all(profile, load_catalog(client))
+                    if d.error
+                ]
             except ReasoningError as exc:
                 status.profile_status, status.profile_error = "invalid", str(exc)
         else:
@@ -245,12 +250,34 @@ class ClientView:
         return self.attention[0].level if self.attention else "ok"
 
     @property
-    def reviewed_current(self) -> bool:
+    def review_matches_forecast(self) -> bool:
+        """The latest review is of the latest forecast (its bands apply to it)."""
         return bool(
             self.digest
             and self.forecast
             and self.digest.run.forecast_run_id == self.forecast.run_id
         )
+
+    @property
+    def review_state(self) -> str:
+        """none | stale | scenario | incomplete | current.
+
+        Only a complete review on live sources of the latest forecast is "current":
+        a demo scenario or a review with sources that failed is never a confirmed answer.
+        """
+        if self.digest is None:
+            return "none"
+        if not self.review_matches_forecast:
+            return "stale"
+        if self.digest.run.scenario:
+            return "scenario"
+        if not self.digest.outcome.complete:
+            return "incomplete"
+        return "current"
+
+    @property
+    def reviewed_current(self) -> bool:
+        return self.review_state == "current"
 
 
 def client_view(workspace: Workspace, client_id: str) -> ClientView:

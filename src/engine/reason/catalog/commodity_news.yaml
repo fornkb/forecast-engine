@@ -2,7 +2,7 @@ id: commodity_news
 kind: commodity
 description: News search on the price or supply of one input, material or product.
 connectors: [news]
-news_query: '"{commodity}" price'
+news_query: '{commodity} price'
 required_params: [commodity]
 mechanism_hint: >-
   Input price and supply changes reach cost and availability first, and customer demand

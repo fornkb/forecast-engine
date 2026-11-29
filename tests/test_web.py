@@ -124,6 +124,11 @@ def test_portfolio_and_client_pages(web):
     exported = http.get("/c/testwater/forecast.csv")
     assert exported.text.startswith("series_id,customer,item_code") and "BTL-1" in exported.text
     assert http.get("/c/nobody").status_code == 404
+    switched = http.get("/switch?client=testwater", follow_redirects=False)
+    assert switched.status_code == 303 and switched.headers["location"] == "/c/testwater"
+    unknown = http.get("/switch?client=../etc", follow_redirects=False)
+    assert unknown.headers["location"] == "/"
+    assert 'name="client"' in home.text  # compact switcher present (shown on small screens)
     assert http.get("/c/..%2Fsecrets").status_code == 404
 
 
@@ -171,12 +176,16 @@ def test_review_then_decisions_and_downloads(web):
 
     assert http.get("/c/testwater/cost").status_code == 404
     page = http.get(base)
-    assert "could affect the forecast" in page.text and "1 AI call" in page.text
+    assert "to the demand forecast" in page.text and "1 AI call" in page.text
 
     home = http.get("/")
-    assert "Changes found" in home.text and "Open decisions" in home.text
+    assert "Forecast changes" in home.text and "Open decisions" in home.text
     summary = http.get("/c/testwater")
     assert "Latest review" in summary.text and "What-if band" in summary.text
+    # A demo-scenario review is never shown or counted as a confirmed live review.
+    assert "demo scenario" in summary.text and "No change" not in summary.text
+    assert "Last review used demo scenario data" in home.text
+    assert "Scenario only" in home.text
     listing = http.get("/c/testwater/reviews")
     assert run.reason_id in listing.text and "decided" in listing.text
 
@@ -344,3 +353,84 @@ def test_new_factor_can_join_the_watch_list(web, tmp_path):
     assert "accepted_by_Asha" in saved[new.finding_id].flags
     again = http.post(f"/c/testwater/runs/{run.reason_id}/findings/{new.finding_id}/watch")
     assert "already watched" in again.text
+
+
+class _FinishesWhileRendering:
+    """A job whose status is 'running' when first read and 'done' on every later read."""
+
+    def __init__(self, client_id: str) -> None:
+        self.id, self.client_id, self.kind = "flip000001", client_id, "estimate"
+        self.label, self.seconds, self.error, self.result = "Estimating cost", 1.0, "", None
+        self._reads = 0
+
+    @property
+    def status(self) -> str:
+        self._reads += 1
+        return "running" if self._reads == 1 else "done"
+
+
+def test_job_finishing_during_render_never_shows_a_false_failure(tmp_path):
+    client = make_client(tmp_path)
+    seed_store(tmp_path)
+    config = tmp_path / "config" / "clients"
+    config.mkdir(parents=True, exist_ok=True)
+    (config / "testwater.yaml").write_text(
+        yaml.safe_dump(client.model_dump(mode="json", exclude_none=True)), encoding="utf-8"
+    )
+    runner = JobRunner(inline=True)
+    http = TestClient(
+        create_app(Workspace(config_dir=config, store_root=tmp_path / "stores"), runner)
+    )
+    runner.jobs["flip000001"] = _FinishesWhileRendering("testwater")
+    page = http.get("/c/testwater/jobs/flip000001")
+    assert page.status_code == 200
+    assert "failed" not in page.text and "this page updates by itself" in page.text
+
+
+def test_mixed_units_are_reported_separately_not_merged(tmp_path):
+    from engine.web import insights
+
+    store, _ = seed_store(tmp_path)
+    with store.connect() as con:
+        con.execute("UPDATE dim_series SET uom = 'TIN' WHERE series_id = 'J1'")
+    overview = insights.forecast_overview(store)
+    assert overview.mixed_units and overview.unit_label == "TIN + EA"
+    assert dict(overview.units) == {"TIN": 400.0, "EA": 300.0}  # 2 months each, never added
+
+
+def test_review_page_groups_findings_by_cause(web):
+    http, store, _ = web
+    page = _review(http)
+    # El Niño touches two families: one card, not two.
+    assert page.text.count('id="cause-el-nino"') == 1 and "Accept all" in page.text
+    assert "Changes to the demand forecast" in page.text and "Signals to watch" in page.text
+    run = records.latest_run(store)
+    ids = [f.finding_id for f in run.findings if f.driver_id == "el_nino"]
+    assert len(ids) == 2 and all(f'id="{fid}"' in page.text for fid in ids)
+
+    http.cookies.set("planner", "Asha")
+    base = f"/c/testwater/runs/{run.reason_id}"
+    done = http.post(
+        f"{base}/causes", data={"action": "accept", "finding": ids, "anchor": "cause-el-nino"}
+    )
+    assert "2 findings accepted" in done.text
+    saved = records.load_run(store, run.reason_id)
+    assert all("accepted_by_Asha" in f.flags for f in saved.findings if f.finding_id in ids)
+    bad = http.post(f"{base}/causes", data={"action": "accept", "finding": ["F99"]})
+    assert "not a finding" in bad.text
+    unchanged = records.load_run(store, run.reason_id)
+    assert unchanged.findings == saved.findings  # a bad id saves nothing
+    assert len(records.call_ledger(store)) == 1  # decisions never call the model
+
+
+def test_review_can_cover_only_the_next_month(web):
+    http, store, _ = web
+    form = http.get("/c/testwater/reviews").text
+    assert "What to review" in form and "Next month" in form and "Whole forecast" in form
+    assert "Next quarter" not in form  # the saved forecast has only two months
+    page = _review(http, months="1")
+    run = records.latest_run(store)
+    assert [m.isoformat() for m in run.months] == ["2027-03-01"]
+    assert {b.period.isoformat() for b in run.bands} == {"2027-03-01"}
+    assert all(m.isoformat() == "2027-03-01" for f in run.findings for m in f.months)
+    assert "Next month: Mar 2027" in page.text

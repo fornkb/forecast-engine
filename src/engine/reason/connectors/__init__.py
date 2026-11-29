@@ -34,6 +34,7 @@ CONNECTORS: dict[str, Connector] = {
     "enso": enso.fetch,
     "calendar": calendar.fetch,
     "scan": news.scan,
+    "holidays": calendar.moving,  # the automatic holiday check (offline)
 }
 # Connectors that call the internet; a scenario pack replaces exactly these.
 NETWORK = {"news", "weather", "enso", "scan"}

@@ -84,12 +84,14 @@ reasoning:
   timezone: Asia/Kolkata
   llm:
     provider: openai # openai | anthropic | gemini
-    model: gpt-6.2-sol # reasoning call; check the name on your provider account
-    triage_model: gpt-6-luna # cheap model, only used when many articles need screening
-    effort: low # minimal | low | medium | high | xhigh | max (mapped per provider)
-    max_output_tokens: 8000
-    rates: # USD per million tokens, only used to report cost
-      gpt-6.2-sol: {input_per_m: 2.0, output_per_m: 10.0}
+    model: gpt-6.1-terra # reasoning: drafts the profile and runs the review
+    effort: high # minimal | low | medium | high | xhigh | max (mapped per provider)
+    triage_model: gpt-6-luna # cheap model, only used when many headlines need screening
+    triage_effort: low # screening is simple relevance scoring; raise it if it keeps weak items
+    max_output_tokens: 16000 # room for high-effort reasoning plus the answer
+    timeout_seconds: 300
+    rates: # USD per million tokens, only used to report cost (check openai.com/api/pricing)
+      gpt-6.1-terra: {input_per_m: 1.0, output_per_m: 5.0, cached_input_per_m: 0.05}
       gpt-6-luna: {input_per_m: 0.1, output_per_m: 0.5}
     recordings_dir: data/demo/recordings/demo_haveliharvest
   budget:
@@ -97,6 +99,8 @@ reasoning:
     max_input_tokens: 20000
     max_judgment_pct: 10
   sources:
-    news: {provider: gdelt, lookback_days: 30, max_articles_per_driver: 6, source_country: india}
+    # Google News RSS (no key). GDELT refused this network with HTTP 429, so it is not used.
+    # For production, a licensed provider such as Brave (provider: brave + BRAVE_SEARCH_API_KEY).
+    news: {provider: google, edition: "IN:en", lookback_days: 30, max_articles_per_driver: 6}
     weather: {access: noncommercial}
     enso: true

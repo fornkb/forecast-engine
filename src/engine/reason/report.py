@@ -10,7 +10,9 @@ from collections import Counter
 from html import escape
 
 from engine.reason.adjust import active
+from engine.reason.causes import holiday_names
 from engine.reason.outcome import outcome
+from engine.reason.profile import CALENDAR_ID
 from engine.reason.schemas import FamilySummary, Finding, ReasonRun
 
 TIER_LABEL = {
@@ -83,6 +85,9 @@ def finding_title(finding: Finding) -> str:
     """The cause a finding is about: a watched driver, or a new factor from the open scan."""
     if finding.new_factor:
         return f"New factor: {finding.new_factor}"
+    if finding.driver_id == CALENDAR_ID:
+        names = holiday_names(finding)
+        return "Holiday dates" + (f": {', '.join(names)}" if names else "")
     return finding.driver_id.replace("_", " ").title()
 
 

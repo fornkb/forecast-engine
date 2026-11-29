@@ -31,7 +31,7 @@
       <dt>Provider</dt><dd>{{ config.llm.provider }}</dd>
       <dt>Reasoning model</dt><dd>{{ config.llm.model or 'not set' }}</dd>
       <dt>Screening model</dt><dd>{{ config.llm.triage_model or 'same as reasoning' }}</dd>
-      <dt>Effort</dt><dd>{{ config.llm.effort or 'provider default' }}</dd>
+      <dt>Effort</dt><dd>reasoning {{ config.llm.effort or 'provider default' }} · screening {{ config.llm.triage_effort or config.llm.effort or 'provider default' }}</dd>
       <dt>Key variable</dt><dd><code>{{ config.llm.key_env or '–' }}</code></dd>
       <dt>AI this month</dt><dd>{{ spend[0]|money }} · {{ spend[1] }} call{{ '' if spend[1] == 1 else 's' }}</dd>
       <dt>Rates</dt><dd>{% for name, r in config.llm.rates.items() %}{{ name }}: ${{ r.input_per_m }} in / ${{ r.output_per_m }} out per 1M tokens<br>{% else %}not set: cost shows as unknown{% endfor %}</dd>
@@ -49,8 +49,10 @@
     <dl class="facts">
       <dt>AI calls per review</dt><dd>at most {{ config.budget.max_calls_per_run }}</dd>
       <dt>Input tokens per call</dt><dd>at most {{ '{:,}'.format(config.budget.max_input_tokens) }}</dd>
+      {% set w = config.review_months %}<dt>Months each review checks</dt><dd>{{ 'next month' if w == 1 else 'next quarter (3 months)' if w == 3 else (w ~ ' months') if w else 'every month the forecast covers' }} by default; pick another on each review. Set <code>reasoning.review_months</code> in the client file to change the default.</dd>
       <dt>AI judgment cap</dt><dd>±{{ config.budget.max_judgment_pct }}% unless measured or sourced; ±{{ config.budget.max_new_factor_pct }}% for new factors</dd>
       <dt>Open news scan</dt><dd>{{ 'on' if config.sources.scan else 'off' }}: broad searches that catch what no driver covers</dd>
+      <dt>Holiday dates check</dt><dd>{{ 'on' if config.sources.calendar else 'off' }}: public holidays tested against your own sales; ones that move between months are flagged</dd>
       <dt>Screen articles above</dt><dd>{{ config.budget.triage_threshold }} articles (cheap model)</dd>
       <dt>Articles per review</dt><dd>at most {{ config.budget.max_articles }}</dd>
     </dl>

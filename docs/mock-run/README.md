@@ -89,7 +89,7 @@ The AI wasn't told what to look for, and neither should you tell it. Afterwards,
 | Is every claim sourced? | Each finding cites dated headlines, a weather outlook, NOAA, or a measured past effect | "No valid citation", or quotes downgraded by Python's checks |
 | Does it separate cost from demand? | Price and supply news flagged as *cost* or *supply risk*, with demand changed only when it explains why | Every price story turned into a demand change |
 | Are the sizes sensible? | Small ranges with stated conditions, sizes tied to measured history (e.g. the −8% after the 2024 duty hike) | Large numbers on AI judgment alone (Python caps these at ±10%) |
-| Does it avoid double counting? | Notes that Holi and the wedding season are already in the forecast | Adds a festival lift the forecast already has |
+| Does it handle festivals correctly? | A **Holiday dates** card for the months where a festival moved: Holi (4 Mar 2026, 22 Mar 2027) lowers February and raises March 2027, and Diwali (8 Nov 2026) lifts November. Sizes come from Haveli's own sales. The wedding season is left alone, because it doesn't move | A festival lift for months where the date didn't move, or festival effects claimed without a measured number |
 | Would you act on it? | Something that changes a booking, a price list or stock decision | Nothing a planner can use |
 
 **"Nothing important changed" is a valid answer.** It's better than an invented effect. But
@@ -107,7 +107,8 @@ on the site shows the real figures. A second review with no new news costs nothi
 | --- | --- |
 | "model not found" or similar from OpenAI | Change the model names in `config/clients/demo_haveliharvest.yaml`, then restart the site |
 | `OPENAI_API_KEY is not set` | Set it in the same PowerShell window, then start `python web.py` from there |
-| News rows say "GDELT news is limiting requests from this network" | GDELT, the free news source, allows about one request every 5 seconds, and the engine spaces its requests 6 seconds apart (news for 8 drivers takes about a minute). If your connection is shared or was blocked, GDELT refuses it for a while and the engine pauses news for 10 minutes. Wait and run *Estimate cost* again. If it keeps happening, switch to Brave news: set `news: {provider: brave, lookback_days: 30, max_articles_per_driver: 6}` in `config/clients/demo_haveliharvest.yaml` and `$env:BRAVE_SEARCH_API_KEY = "<key>"` (Brave Search API account), then restart the site |
+| News rows say "GDELT news is limiting requests from this network" | Haveli now uses **Google News RSS** (`provider: google`, no key), because GDELT refused this network. If you switched back to GDELT and see this, set `news: {provider: google, edition: "IN:en", lookback_days: 30, max_articles_per_driver: 6}` in `config/clients/demo_haveliharvest.yaml` and restart the site. For a licensed source, use Brave: `provider: brave` plus `BRAVE_SEARCH_API_KEY` in `.env` |
+| A news row shows 0 articles | The search found nothing in the last 30 days. That is a real answer, not a failure. If the search phrase is long and specific, shorten it to 2–5 words in *Edit as YAML* |
 | You want to redo onboarding | Delete `config/profiles/demo_haveliharvest.yaml` and start again at step 3 |
 | You want a fresh review with nothing carried over | Tick *Reassess every driver* on the review form |
 

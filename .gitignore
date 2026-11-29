@@ -16,3 +16,4 @@ data/raw/m5_walmart*.parquet
 
 # Reasoning reports written by `engine reason --html`
 reports/
+.env

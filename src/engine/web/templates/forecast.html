@@ -34,12 +34,12 @@
 <div class="kpis">
   <div class="kpi">
     <div class="label">{{ icon('forecast') }} Next {{ f.months|length }} months</div>
-    <div class="value">{{ f.horizon_total|compact }} <small>units</small></div>
+    <div class="value">{{ m.total(f) }}</div>
     <div class="foot-note">{{ m.delta(f.change_pct) }}</div>
   </div>
   <div class="kpi">
     <div class="label">{{ icon('clock') }} {{ first.period|month }}</div>
-    <div class="value">{{ first.forecast|compact }} <small>units</small></div>
+    <div class="value">{{ first.forecast|compact }} <small>{{ f.unit_label }}</small></div>
     <div class="foot-note">{{ m.delta(((first.forecast / first.last_year - 1) * 100) if first.last_year else none) }}</div>
   </div>
   <div class="kpi accent">
@@ -63,7 +63,7 @@
 
 <section class="card">
   <div class="card-head">
-    <div><h2>Total demand</h2><div class="sub">Last 24 months of sales, then the forecast with the model's own uncertainty range</div></div>
+    <div><h2>Total demand</h2><div class="sub">Last 24 months of sales, then the forecast with the model's own uncertainty range{{ m.unit_note(f) }}</div></div>
     <div class="legend" aria-hidden="true"><span><i class="key"></i>Actual</span><span><i class="key forecast"></i>Forecast</span><span><i class="key model"></i>Model range (p10–p90)</span></div>
   </div>
   <figure class="chart" data-chart="{{ chart.data }}">{{ chart.svg }}<div class="tip" hidden></div></figure>

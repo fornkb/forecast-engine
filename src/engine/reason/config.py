@@ -47,6 +47,8 @@ class LLMConfig(StrictModel):
     triage_model: Text | None = None
     api_key_env: EnvName | None = None
     effort: Effort | None = None
+    # Effort for the triage model. Defaults to `effort`.
+    triage_effort: Effort | None = None
     max_output_tokens: int = Field(default=8000, ge=256, le=64000)
     timeout_seconds: float = Field(default=180, gt=0, le=900)
     max_retries: int = Field(default=2, ge=0, le=5)
@@ -77,11 +79,17 @@ class BudgetConfig(StrictModel):
 
 
 class NewsSource(StrictModel):
-    provider: Literal["gdelt", "brave", "none"] = "gdelt"
+    # gdelt: free, no key, but often refuses busy networks (HTTP 429).
+    # google: Google News RSS search, no key, headlines + publisher + date. Meant for
+    #   evaluation and demos; use a licensed provider (e.g. brave) in production.
+    # brave: Brave Search API, paid key, with snippets.
+    provider: Literal["gdelt", "google", "brave", "none"] = "gdelt"
     lookback_days: int = Field(default=30, ge=1, le=90)
     max_articles_per_driver: int = Field(default=8, ge=1, le=25)
     # GDELT `sourcecountry:` filter (e.g. "india") and language; Brave ignores these.
     source_country: str | None = None
+    # Google News edition, e.g. "IN:en". Empty = the driver's country, in English.
+    edition: str | None = None
     language: str | None = "english"
     api_key_env: EnvName = "BRAVE_SEARCH_API_KEY"
     timeout_seconds: float = Field(default=20, gt=0, le=60)
@@ -102,6 +110,9 @@ class SourcesConfig(StrictModel):
     enso: bool = True
     # Broad news searches each review (the profile's scan topics) to catch what no driver covers.
     scan: bool = True
+    # Test every public holiday of the company's country against its own sales each review
+    # (offline, no AI); report holidays with a measurable effect that move between months.
+    calendar: bool = True
     # A JSON file of prepared signals. When set, it replaces live sources (demos and tests).
     scenario_pack: Path | None = None
     cache_hours: int = Field(default=12, ge=0, le=720)
@@ -115,6 +126,9 @@ class ReasoningConfig(StrictModel):
     llm: LLMConfig = Field(default_factory=LLMConfig)
     budget: BudgetConfig = Field(default_factory=BudgetConfig)
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
+    # How many months of the saved forecast each review checks, from the first: 1 = next
+    # month, 3 = next quarter. Empty = every month the forecast covers.
+    review_months: int | None = Field(default=None, ge=1, le=24)
 
     @field_validator("timezone")
     @classmethod

@@ -1,0 +1,38 @@
+{# Shared by change cards and signal rows. Evidence stays one click away; decisions stay visible. #}
+{% set sources = g.citations|select('in', refs)|list %}
+{% if g.notes or sources or g.checks %}
+<details class="notes">
+  <summary>{% set parts = [] %}{% if g.notes %}{% set _ = parts.append('reason per family') %}{% endif %}{% if sources %}{% set _ = parts.append(sources|length ~ ' source' ~ ('' if sources|length == 1 else 's')) %}{% endif %}{% if g.checks %}{% set _ = parts.append('checks') %}{% endif %}Evidence: {{ parts|join(', ') }}</summary>
+  {% if g.notes %}
+  <p class="small strong" style="margin:8px 0 2px">Reason per family</p>
+  <ul class="plain small">{% for fid, label, text in g.notes %}<li><b>{{ label }}</b> <span class="muted">{{ fid }}</span>: {{ text }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if sources %}
+  <p class="small strong" style="margin:8px 0 2px">Sources</p>
+  <ul class="cites">
+    {% for key in sources %}{% set ref = refs[key] %}
+    <li><b>{{ key }}</b>
+      {% if ref.url.startswith('http://') or ref.url.startswith('https://') %}<a href="{{ ref.url }}" rel="noopener noreferrer" target="_blank">{{ ref.title[:120] }}</a>{% else %}{{ ref.title[:120] }}{% endif %}
+      {% if ref.source %}<span class="muted">· {{ ref.source }}</span>{% endif %}{% if ref.published %}<span class="muted"> · {{ ref.published }}</span>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if g.checks %}<div class="checks-line">Python checks: {{ g.checks|map('flag')|join(', ') }}</div>{% endif %}
+</details>
+{% endif %}
+{% for f in g.findings %}{% set made = decisions.get(f.finding_id) %}{% if made and made.note %}
+<div class="checks-line">{{ icon('edit') }} Planner note on {{ f.finding_id }} ({{ made.actor }}, {{ made.at|when }}): {{ made.note }}</div>
+{% endif %}{% endfor %}
+<div class="decide">
+  {% set ids = g.open_ids or g.findings|map(attribute='finding_id')|list %}
+  {% set many = g.findings|length > 1 %}
+  <form method="post" action="/c/{{ client_id }}/runs/{{ run.reason_id }}/causes">
+    {% for fid in ids %}<input type="hidden" name="finding" value="{{ fid }}">{% endfor %}
+    <input type="hidden" name="anchor" value="{{ g.key }}">
+    <button name="action" value="accept" class="sm">{{ icon('check') }} Accept{{ ' all' if many }}</button>
+    <button name="action" value="dismiss" class="sm secondary">Dismiss{{ ' all' if many }}</button>
+  </form>
+  {% for f in g.findings if f.new_factor and decision(f.flags) != 'dismissed' %}
+  <form method="post" action="/c/{{ client_id }}/runs/{{ run.reason_id }}/findings/{{ f.finding_id }}/watch"><button class="sm secondary" title="Accept, and track “{{ f.watch_query or f.new_factor }}” in every later review">{{ icon('plus') }} Add to watch list</button></form>
+  {% endfor %}
+</div>

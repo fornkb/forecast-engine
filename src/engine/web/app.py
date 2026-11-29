@@ -15,6 +15,7 @@ from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import quote, unquote, urlsplit
 
 from fastapi import FastAPI, Form, Request
@@ -29,7 +30,9 @@ from engine.reason.forecast import UNASSIGNED, assign_family
 from engine.reason.llm import LLMClient, LLMError
 from engine.reason.outcome import outcome
 from engine.reason.profile import (
+    CALENDAR_ID,
     SCAN_ID,
+    driver_label,
     load_catalog,
     load_profile,
     profile_hash,
@@ -37,8 +40,21 @@ from engine.reason.profile import (
     resolve_all,
     save_profile,
 )
-from engine.reason.report import CHANNEL_LABEL, TIER_LABEL, render_html, render_markdown, totals
-from engine.reason.run import Options, apply_override, run_onboarding, run_review
+from engine.reason.report import (
+    CHANNEL_LABEL,
+    TIER_LABEL,
+    finding_title,
+    render_html,
+    render_markdown,
+    totals,
+)
+from engine.reason.run import (
+    Options,
+    apply_override,
+    apply_overrides,
+    run_onboarding,
+    run_review,
+)
 from engine.reason.schemas import Driver, Override, ReasoningError, ReasonRun
 from engine.web import insights
 from engine.web.charts import BAND_LABEL, compact, sparkline, trend_chart
@@ -75,11 +91,20 @@ Pipeline = Callable[..., str]
 def _cause_label(value: object) -> str:
     """A driver id as people read it; the open scan and new factors get their own names."""
     text = str(value)
-    if text == SCAN_ID:
-        return "Open news scan"
+    if text in (SCAN_ID, CALENDAR_ID):
+        return driver_label(text)
     if text.startswith("new:"):
         return "New: " + text[4:].replace("_", " ").capitalize()
     return text.replace("_", " ").title()
+
+
+def _finding_cause(finding) -> str:
+    """A card's cause: the new factor's name, the holiday it measured, or the driver."""
+    if finding.new_factor:
+        return finding.new_factor
+    if finding.driver_id == CALENDAR_ID:
+        return finding_title(finding)
+    return _cause_label(finding.driver_id)
 
 
 def _flag_label(flag: str) -> str:
@@ -112,9 +137,7 @@ def _decision_label(flags: list[str]) -> str:
 
 def _check_flags(flags: list[str]) -> list[str]:
     """Flags set by Python's checks, without the planner's own decisions."""
-    return [
-        f for f in flags if f != "dismissed" and not f.startswith(("accepted_by_", "edited_by_"))
-    ]
+    return insights.python_checks(flags)
 
 
 def _signed(value: float | None, digits: int = 1) -> str:
@@ -128,7 +151,7 @@ def _dot(status) -> str:
         return "bad"
     if not status.enabled:
         return "off"
-    return "ok" if status.ready else "warn"
+    return "ok" if status.setup_complete else "warn"
 
 
 def create_app(
@@ -165,6 +188,8 @@ def create_app(
     env.filters["money"] = lambda v: "–" if v is None else f"${v:,.4f}" if v < 1 else f"${v:,.2f}"
     env.filters["flag"] = _flag_label
     env.filters["title_id"] = _cause_label
+    env.filters["cause"] = _finding_cause
+    env.filters["months"] = insights.month_ranges
     env.globals.update(
         PRODUCT=PRODUCT,
         CHANNEL_LABEL=CHANNEL_LABEL,
@@ -191,7 +216,7 @@ def create_app(
     def sidebar() -> list[dict]:
         items = []
         for cid in ws.client_ids():
-            status = client_status(ws, cid, detail=False)
+            status = client_status(ws, cid)
             items.append({"id": cid, "name": status.name, "dot": _dot(status)})
         return sorted(items, key=lambda i: (i["dot"] == "off", i["name"].lower()))
 
@@ -200,7 +225,7 @@ def create_app(
         context.setdefault("tab", "")
         context.setdefault("section", "client" if context["client_id"] else "")
         if context["client_id"] and "head" not in context:
-            context["head"] = client_status(ws, context["client_id"], detail=False)
+            context["head"] = client_status(ws, context["client_id"])
         return templates.TemplateResponse(
             request,
             name,
@@ -256,6 +281,7 @@ def create_app(
             "attention": sum(1 for v in active_views if v.level in ("bad", "warn")),
             "open": sum(v.digest.open for v in active_views if v.digest),
             "changes": sum(v.digest.outcome.changes for v in active_views if v.digest),
+            "signals": sum(v.digest.outcome.signals for v in active_views if v.digest),
             "new_factors": sum(v.digest.outcome.new_factors for v in active_views if v.digest),
             "reviewed": sum(1 for v in active_views if v.reviewed_current),
         }
@@ -277,6 +303,13 @@ def create_app(
 
     # ------------------------------------------------------------------ client
 
+    @app.get("/switch")
+    def switch(client: str = ""):
+        """The compact client switcher (mobile): only known client ids go anywhere."""
+        if client in ws.client_ids():
+            return RedirectResponse(f"/c/{quote(client)}", status_code=303)
+        return RedirectResponse("/", status_code=303)
+
     @app.get("/c/{client_id}", response_class=HTMLResponse)
     def summary(request: Request, client_id: str):
         ws.load(client_id)
@@ -285,7 +318,7 @@ def create_app(
         if view.forecast is not None:
             months = [insights.MonthPoint(**vars(m)) for m in view.forecast.total]
             band = "model"
-            if view.reviewed_current:
+            if view.review_matches_forecast:
                 totals_by_month: dict[date, list[float]] = {}
                 for b in view.digest.run.bands:
                     cell = totals_by_month.setdefault(b.period, [0.0, 0.0])
@@ -406,6 +439,7 @@ def create_app(
             rows=rows,
             scenarios=scenarios(client) if status.enabled else [],
             job=runner.running(client_id),
+            window=client.reasoning.review_months if client.reasoning else None,
         )
 
     @app.post("/c/{client_id}/review")
@@ -416,6 +450,7 @@ def create_app(
         scenario: str = Form(""),
         as_of: str = Form(""),
         full: bool = Form(False),
+        months: int = Form(0),
     ):
         client, store = ws.load(client_id)
         here = f"/c/{client_id}/reviews"
@@ -428,6 +463,7 @@ def create_app(
                 dry_run=action == "estimate",
                 full=full,
                 as_of=date.fromisoformat(as_of) if as_of else None,
+                months=months if 1 <= months <= 24 else None,
                 client=model_for(client),
             )
             job = runner.submit(
@@ -446,7 +482,11 @@ def create_app(
         if job is None or job.client_id != client_id:
             raise NotFound("This job is no longer in memory (the server was restarted).")
         tab = "forecast" if job.kind in ("forecast", "backtest") else "reviews"
-        if job.status == "done":
+        # Read the status once: the job runs in another thread and may finish while this
+        # page renders. Only an explicit failure shows the failure card; anything else
+        # shows progress, and the page's poll reloads it into the result.
+        state = job.status
+        if state == "done":
             if job.kind == "review":
                 return back(f"/c/{client_id}/runs/{job.result.reason_id}")
             if job.kind in ("onboard", "answers"):
@@ -458,7 +498,7 @@ def create_app(
             return page(
                 request, "estimate.html", client_id=client_id, tab=tab, run=job.result, job=job
             )
-        return page(request, "job.html", client_id=client_id, tab=tab, job=job)
+        return page(request, "job.html", client_id=client_id, tab=tab, job=job, state=state)
 
     @app.get("/api/jobs/{job_id}")
     def job_status(job_id: str):
@@ -469,8 +509,12 @@ def create_app(
 
     @app.get("/c/{client_id}/runs/{reason_id}", response_class=HTMLResponse)
     def run_page(request: Request, client_id: str, reason_id: str):
-        _, store, run = load_run(client_id, reason_id)
+        client, store, run = load_run(client_id, reason_id)
         decisions = {o.finding_id: o for o in records.overrides(store, reason_id)}
+        try:  # regions let regional copies of one driver share a card
+            regions = load_profile(client).company.regions
+        except (ReasoningError, OSError, ValueError):
+            regions = []
         return page(
             request,
             "run.html",
@@ -479,8 +523,47 @@ def create_app(
             decisions=decisions,
             digest=insights.review_digest(run),
             impact=insights.family_impact(run),
-            **_run_view(run),
+            **_run_view(run, regions),
         )
+
+    @app.post("/c/{client_id}/runs/{reason_id}/causes")
+    def decide_cause(
+        request: Request,
+        client_id: str,
+        reason_id: str,
+        finding: Annotated[list[str], Form()],
+        action: str = Form(...),
+        anchor: str = Form(""),
+    ):
+        """Accept or dismiss every family of one cause at once; bands are recomputed once."""
+        client, store, _ = load_run(client_id, reason_id)
+        here = f"/c/{client_id}/runs/{reason_id}"
+        anchor = re.sub(r"[^a-z0-9-]", "", anchor.lower())[:80]
+        try:
+            if action not in ("accept", "dismiss"):
+                raise ReasoningError(f"Unknown action {action!r}")
+            now = datetime.now(UTC)
+            apply_overrides(
+                client,
+                store,
+                [
+                    Override(
+                        reason_id=reason_id,
+                        finding_id=finding_id,
+                        action=action,
+                        actor=actor(request),
+                        at=now,
+                    )
+                    for finding_id in dict.fromkeys(finding)
+                ],
+            )
+        except (ReasoningError, ValueError) as exc:
+            return back(here, err=str(exc), anchor=anchor)
+        count = len(set(finding))
+        verb = "accepted" if action == "accept" else "dismissed"
+        noun = "finding" if count == 1 else "findings"
+        message = f"{count} {noun} {verb}. Bands recalculated, no AI call."
+        return back(here, ok=message, anchor=anchor)
 
     @app.post("/c/{client_id}/runs/{reason_id}/findings/{finding_id}")
     def decide(
@@ -759,16 +842,27 @@ def create_app(
     return app
 
 
-def _run_view(run: ReasonRun) -> dict:
+def _run_view(run: ReasonRun, regions=None) -> dict:
     by_family: dict[str, list] = {}
     for finding in run.findings:
         by_family.setdefault(finding.family_id, []).append(finding)
     counts = Counter(f.channel for f in run.findings if "dismissed" not in f.flags)
+    causes = insights.cause_groups(run, regions)
+    # Each family lists the causes that touch it, linking to their cards.
+    touching: dict[str, list] = {}
+    for group in causes:
+        if group.section == "settled":
+            continue
+        for row in group.rows:
+            entries = touching.setdefault(row.finding.family_id, [])
+            if group not in entries:
+                entries.append(group)
     families = [
         {
             "summary": family,
             "chart": trend_chart(family.history, family.months, "whatif", family.name),
             "findings": by_family.get(family.family_id, []),
+            "causes": touching.get(family.family_id, []),
             "moved": any(active(f) for f in by_family.get(family.family_id, [])),
         }
         for family in run.families
@@ -776,9 +870,12 @@ def _run_view(run: ReasonRun) -> dict:
     return {
         "run": run,
         "families": families,
+        "changes": [g for g in causes if g.section == "changes"],
+        "signals": [g for g in causes if g.section == "signals"],
+        "settled": [g for g in causes if g.section == "settled"],
         "refs": {ref.id: ref for ref in run.references},
         "used": totals(run),
-        "result": outcome(run),
+        "result": outcome(run, regions),
         "counts": counts,
         "changed": [d.driver_id for d in run.drivers if d.status == "changed"],
         "unchanged": [d.driver_id for d in run.drivers if d.status == "unchanged"],

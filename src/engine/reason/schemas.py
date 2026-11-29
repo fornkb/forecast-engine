@@ -106,7 +106,7 @@ class DriverTemplate(StrictModel):
         "climate", "weather", "commodity", "calendar", "policy", "geopolitics", "market", "news"
     ]
     description: str
-    connectors: list[Literal["news", "weather", "enso", "calendar", "scan"]]
+    connectors: list[Literal["news", "weather", "enso", "calendar", "scan", "holidays"]]
     # Unlisted templates still work in existing profiles but are not offered to onboarding.
     listed: bool = True
     news_query: str = ""  # may use {param} placeholders filled from Driver.params
@@ -276,6 +276,13 @@ class Finding(StrictModel):
     # Set when the finding came from the open news scan rather than a watched driver.
     new_factor: str = ""
     watch_query: str = ""
+    # For measured findings: the past effect it rests on ("measured:mustard:2024-01").
+    # Findings with the same basis are one effect and are counted once in the bands.
+    basis: str = ""
+    # The cause it belongs to (one driver, holiday or new factor; regional copies of one
+    # driver share it) and the region of this copy. Set by Python after the checks.
+    cause: str = ""
+    cause_region: str = ""
 
 
 class Band(StrictModel):

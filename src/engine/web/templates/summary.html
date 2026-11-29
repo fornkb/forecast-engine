@@ -26,7 +26,7 @@
 <div class="kpis">
   <div class="kpi">
     <div class="label">{{ icon('forecast') }} Next {{ f.months|length }} months</div>
-    <div class="value">{{ f.horizon_total|compact }} <small>units</small></div>
+    <div class="value">{{ m.total(f) }}</div>
     <div class="foot-note">{{ m.delta(f.change_pct) }}</div>
   </div>
   <div class="kpi">
@@ -41,12 +41,19 @@
   </div>
   <div class="kpi accent">
     <div class="label">{{ icon('reviews') }} External factors</div>
-    {% if d and v.reviewed_current and d.moves %}
+    {% set rs = v.review_state %}
+    {% if rs in ('current', 'incomplete', 'scenario') and d.moves %}
     <div class="value range-val">{{ '%+.1f'|format(d.low_pct) }}% <small>to</small> {{ '%+.1f'|format(d.high_pct) }}%</div>
-    <div class="foot-note">What-if range on the total</div>
-    {% elif d and v.reviewed_current %}
+    <div class="foot-note">What-if range on the total{% if rs == 'incomplete' %} · <span class="down">incomplete review</span>{% elif rs == 'scenario' %} · <span class="down">demo scenario, not live</span>{% endif %}</div>
+    {% elif rs == 'current' %}
     <div class="value">No change</div>
-    <div class="foot-note">{{ d.alerts }} cost or supply alert{{ '' if d.alerts == 1 else 's' }}</div>
+    <div class="foot-note">Every source checked · {{ d.alerts }} cost or supply alert{{ '' if d.alerts == 1 else 's' }}</div>
+    {% elif rs == 'incomplete' %}
+    <div class="value">Incomplete</div>
+    <div class="foot-note down">No change found, but {{ d.outcome.missing }} source{{ '' if d.outcome.missing == 1 else 's' }} could not be checked</div>
+    {% elif rs == 'scenario' %}
+    <div class="value">Scenario only</div>
+    <div class="foot-note">Demo data. Run a live review to check this forecast</div>
     {% else %}
     <div class="value">–</div>
     <div class="foot-note">{% if head.enabled %}This forecast is not reviewed yet{% else %}Reviews are off{% endif %}</div>
@@ -65,10 +72,10 @@
   </div>
 </div>
 
-<div class="grid-2" style="margin-bottom:20px">
+<div class="grid-2 summary-outlook" style="margin-bottom:20px">
   <section class="card">
     <div class="card-head">
-      <div><h2>Demand outlook</h2><div class="sub">All SKUs, units per month · history to {{ f.cutoff|month }}</div></div>
+      <div><h2>Demand outlook</h2><div class="sub">All SKUs, {{ 'units' if f.mixed_units else f.unit_label }} per month{{ m.unit_note(f) }} · history to {{ f.cutoff|month }}</div></div>
       <div class="legend" aria-hidden="true"><span><i class="key"></i>Actual</span><span><i class="key forecast"></i>Forecast</span><span><i class="key {{ chart.band }}"></i>{{ BAND_LABEL[chart.band] }}</span></div>
     </div>
     <figure class="chart" data-chart="{{ chart.data }}">{{ chart.svg }}<div class="tip" hidden></div></figure>
@@ -76,7 +83,7 @@
   </section>
 
   <section class="card">
-    <div class="card-head"><div><h2>Latest review</h2>{% if d %}<div class="sub">{{ d.run.as_of|day }} · {{ d.run.status }}{% if not v.reviewed_current %} · older forecast{% endif %}</div>{% endif %}</div>
+    <div class="card-head"><div><h2>Latest review</h2>{% if d %}<div class="sub">{{ d.run.as_of|day }} · {{ 'every source checked' if d.outcome.complete else 'incomplete' }}{% if d.run.scenario %} · demo scenario{% endif %}{% if not v.review_matches_forecast %} · older forecast{% endif %}</div>{% endif %}</div>
       {% if d %}<a class="more" href="/c/{{ head.client_id }}/runs/{{ d.run.reason_id }}">Open {{ icon('arrow') }}</a>{% endif %}</div>
     {% if d %}
     <div class="headline-card">
@@ -104,20 +111,20 @@
 </div>
 
 <section class="card flush">
-  <div class="card-head"><div><h2>By {{ f.group_label }}</h2><div class="sub">Next {{ f.months|length }} months{% if v.reviewed_current %}, with the what-if range from the latest review{% endif %}</div></div>
+  <div class="card-head"><div><h2>By {{ f.group_label }}</h2><div class="sub">Next {{ f.months|length }} months{% if v.review_matches_forecast %}, with the what-if range from the latest review{% endif %}</div></div>
     <a class="more" href="/c/{{ head.client_id }}/forecast">Forecast details {{ icon('arrow') }}</a></div>
   <div class="table-wrap" style="margin-top:12px">
   <table class="table">
-    <thead><tr><th>{{ f.group_label|capitalize }}</th><th>Trend</th><th class="r">Forecast</th><th class="r">vs last year</th>{% if v.reviewed_current %}<th class="r">What-if range</th><th>Drivers</th>{% endif %}</tr></thead>
+    <thead><tr><th>{{ f.group_label|capitalize }}</th><th>Trend</th><th class="r">Forecast</th><th class="r">vs last year</th>{% if v.review_matches_forecast %}<th class="r">What-if range</th><th>Drivers</th>{% endif %}</tr></thead>
     <tbody>
     {% for g in f.groups %}
-      {% set i = impact.get(g.id) if v.reviewed_current else none %}
+      {% set i = impact.get(g.id) if v.review_matches_forecast else none %}
       <tr>
         <td><span class="cell-title">{{ g.name }}</span><span class="cell-sub">{{ g.series }} SKU{{ '' if g.series == 1 else 's' }}</span></td>
         <td>{{ sparkline(g.history, g.months|map(attribute='forecast')|list) }}</td>
         <td class="r strong">{{ g.total|num }}</td>
         <td class="r">{% if g.change_pct is not none %}<span class="delta {{ 'up' if g.change_pct >= 0 else 'down' }}">{{ '%+.1f'|format(g.change_pct) }}%</span>{% else %}–{% endif %}</td>
-        {% if v.reviewed_current %}
+        {% if v.review_matches_forecast %}
         <td class="r">{% if i and (i.low_pct or i.high_pct) %}<span class="range">{{ '%+.1f'|format(i.low_pct) }}% to {{ '%+.1f'|format(i.high_pct) }}%</span>{% else %}<span class="muted">no change</span>{% endif %}</td>
         <td class="small">{% if i and i.drivers %}{{ i.drivers|map('title_id')|join(', ') }}{% else %}<span class="muted">–</span>{% endif %}</td>
         {% endif %}

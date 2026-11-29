@@ -11,6 +11,13 @@
     });
   }
 
+  // Mobile client switcher: go as soon as a client is picked (the Go button is the fallback).
+  document.querySelectorAll("select[data-autosubmit]").forEach((select) => {
+    const button = select.form && select.form.querySelector("button");
+    if (button) button.hidden = true;
+    select.addEventListener("change", () => select.form.submit());
+  });
+
   // Disable buttons after a submit so one click cannot start two paid runs.
   document.querySelectorAll("form[data-busy]").forEach((form) => {
     form.addEventListener("submit", () => {
@@ -18,6 +25,24 @@
       setTimeout(() => form.querySelectorAll("button").forEach((b) => (b.disabled = true)), 0);
     });
   });
+
+  // A link to a finding or cause inside a folded section (a signal, a family) opens it first.
+  const reveal = () => {
+    if (!location.hash || location.hash.length < 2) return;
+    let target = null;
+    try {
+      target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+    } catch (error) {
+      return;
+    }
+    if (!target) return;
+    for (let node = target; node; node = node.parentElement) {
+      if (node.tagName === "DETAILS") node.open = true;
+    }
+    target.scrollIntoView({ block: "start" });
+  };
+  window.addEventListener("hashchange", reveal);
+  reveal();
 
   // Table rows that open a page when clicked anywhere (links inside still work).
   document.querySelectorAll("tr[data-href]").forEach((row) => {

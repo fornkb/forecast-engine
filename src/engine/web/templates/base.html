@@ -17,8 +17,15 @@
     <nav class="side-nav">
       <a class="nav" href="/" {% if section == 'portfolio' %}aria-current="page"{% endif %}>{{ icon('portfolio') }} Portfolio</a>
     </nav>
+    <form class="side-switch" method="get" action="/switch" aria-label="Switch client">
+      <select name="client" aria-label="Client" data-autosubmit>
+        <option value="">Portfolio</option>
+        {% for c in clients_nav %}<option value="{{ c.id }}" {% if client_id == c.id %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
+      </select>
+      <button class="sm secondary" type="submit">Go</button>
+    </form>
     <div class="side-label">Clients</div>
-    <nav class="side-nav">
+    <nav class="side-nav side-clients">
       {% for c in clients_nav %}
       <a class="nav client" href="/c/{{ c.id }}" {% if client_id == c.id %}aria-current="page"{% endif %} title="{{ c.name }}">
         <span class="dot {{ c.dot }}" aria-hidden="true"></span><span class="name">{{ c.name }}</span>
