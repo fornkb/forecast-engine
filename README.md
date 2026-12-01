@@ -1,27 +1,28 @@
 # Forecast Engine
 
-ERP-native demand forecasting engine. Terminal-driven, no UI.
+ERP-native demand forecasting engine. It reads a company's sales history from a
+file or the ERP database, forecasts every item, sets stock levels, and publishes
+both back to the ERP. It runs from the terminal (`engine …`) or a local web
+console (`engine web`).
 
-**Phase 0** delivered the data layer, a baseline model portfolio, and the
-evaluation scoreboard — the bar every later phase has to beat.
+It has two layers:
 
-**Phase 1** adds Chronos-2, a pretrained time-series foundation model, and the
-machinery to test where it actually helps: volume segmentation, stratified
-arbitration, and a cold-start experiment. On the synthetic panel it won the long
-tail and short history exactly as the literature predicts. On **real** Walmart
-data it wins neither, and a pooled gradient-boosted model beats it everywhere —
-see [What M5 changed](#14-what-m5-changed). The contrast between those two
-results is the most useful thing this project has produced so far.
+- **The forecasting engine** learns from the company's own history: a portfolio
+  of models (seasonal-naive, ETS, Croston, a pooled LightGBM, and the pretrained
+  Chronos-2), picked per item by a rolling-origin backtest. Every model is scored
+  against a seasonal-naive baseline, so added sophistication has to prove itself
+  rather than be assumed.
+- **The reasoning layer** adds what history cannot show: El Niño, an unusually
+  hot or cold season, heatwaves, moving festivals, commodity prices, policy and
+  supply news. Each month it checks those factors and writes an **AI-adjusted
+  forecast next to the model's own**, with the evidence for each change. It
+  usually costs 0–3 AI calls (a few cents) a month, and it never overwrites the
+  stored forecast. See [section 19](#19-the-reasoning-layer).
 
-Chronos-2 is a pretrained forecasting model, not a language model. The
-**reasoning layer** is the one place a language model is used: it reads external
-factors (El Niño, weather, commodity prices, festivals, policy and conflict news)
-and shows a what-if band with reasoning beside a saved forecast, typically in 0–2
-model calls a month. It never changes the stored forecast. See
-[docs/reasoning.md](docs/reasoning.md) and [section 19](#19-the-reasoning-layer).
-
-Every model is scored against a seasonal-naive baseline on a rolling-origin
-backtest, so added sophistication has to prove itself rather than be assumed.
+The model work so far also produced a useful negative result. On synthetic data
+Chronos-2 won the long tail and short histories as the literature predicts. On
+**real** Walmart data it wins neither, and the pooled LightGBM beats it
+everywhere. See [What M5 changed](#14-what-m5-changed).
 
 > **Setting it up for the first time?** [SETUP.md](SETUP.md) is a standalone
 > walkthrough from `git clone` to stock levels on screen, with nothing else to
@@ -123,25 +124,13 @@ repository, so there is nothing else to download.
 
 ### 3.2 Create a virtual environment
 
-Two options. Both produce the same result — pick one.
-
-**Option A — standard library `venv`** (simplest, works everywhere):
-
 ```bash
-python -m venv .venv
-```
-
-**Option B — `uv`** (much faster; this is what the project uses day to day):
-
-```bash
-pip install uv
-uv venv
+python -m venv .venv      # or, faster: pip install uv && uv venv
 ```
 
 ### 3.3 Install the package and its dependencies
 
-Installing in editable mode (`-e`) means changes to the source take effect
-without reinstalling.
+Editable mode (`-e`) means source changes take effect without reinstalling.
 
 **Windows:**
 
@@ -163,36 +152,27 @@ uv pip install --python .venv/Scripts/python.exe -e ".[dev,foundation]"   # Wind
 uv pip install --python .venv/bin/python -e ".[dev,foundation]"           # macOS / Linux
 ```
 
-`[dev]` adds `pytest` and `ruff`; omit it for a runtime-only install.
-`[postgres]` adds the ADBC driver needed to read from a database; omit it
-for a file-fed install.
-`[foundation]` adds Chronos-2 and PyTorch (~3 GB). To skip it, install plain
-`-e "."` and remove `chronos2` from `models.enabled` in the client profile — the
-rest of the portfolio runs without it, and the engine will tell you clearly if
-the model is enabled but not installed.
+| Extra | Adds | Needed for |
+| --- | --- | --- |
+| `dev` | `pytest`, `ruff` | Running the tests and lint |
+| `foundation` | Chronos-2 and PyTorch (~3 GB) | The `chronos2` model. To skip it, drop `chronos2` from `models.enabled`; the engine says so clearly if it is enabled but not installed |
+| `postgres` | ADBC driver, `pyarrow` | Reading from and publishing to PostgreSQL |
+| `openai` / `anthropic` / `gemini` | That provider's SDK | The reasoning layer (install only the one a client uses) |
+| `web` | FastAPI, Uvicorn | The web console (`engine web`) |
 
-### 3.4 Activating the environment (optional but convenient)
+### 3.4 Activating the environment (optional)
 
-Activating puts `engine`, `pytest`, and `python` on your PATH so you can type
-short commands instead of full paths.
+Activating puts `engine`, `pytest` and `python` on your PATH:
 
 ```powershell
 .venv\Scripts\activate.ps1     # Windows PowerShell
-.venv\Scripts\activate.bat     # Windows cmd.exe
 source .venv/bin/activate      # macOS / Linux
 ```
 
-If PowerShell refuses with an execution-policy error, either allow scripts for
-the current session:
-
-```powershell
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-```
-
-…or skip activation entirely and call `.venv\Scripts\engine.exe` directly. Both
-work identically. **The rest of this README assumes the environment is
-activated** — if it isn't, prefix commands with `.venv\Scripts\` (Windows) or
-`.venv/bin/` (macOS/Linux).
+If PowerShell refuses with an execution-policy error, run
+`Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`, or skip activation
+and call `.venv\Scripts\engine.exe` directly. **The rest of this README assumes
+the environment is activated.**
 
 ### 3.5 Confirm the install
 
@@ -200,8 +180,9 @@ activated** — if it isn't, prefix commands with `.venv\Scripts\` (Windows) or
 engine --help
 ```
 
-You should see the list of commands: `backtest`, `clients`, `coldstart`,
-`features`, `forecast`, `ingest`, `report`.
+You should see the forecasting commands (`ingest`, `features`, `backtest`,
+`forecast`, `decide`, `publish`, …) and the reasoning commands (`reason`,
+`reason-onboard`, `web`, …). [Section 7](#7-command-reference) lists them all.
 
 ---
 
@@ -340,35 +321,19 @@ Each client's results live in one DuckDB file,
 engine ui --client teknic_mumbai
 ```
 
-Your browser opens DuckDB's viewer — a SQL notebook with all 11 tables listed
-under `engine`. It opens the file read-only, so nothing in it can be changed by
-accident. Press Enter in the terminal to close it. The viewer itself loads from
-`ui.duckdb.org`, so it needs internet access; your data stays on your machine.
-
-If port 4213 is taken — usually by a viewer you left open — the command says so
-rather than silently showing you the old one. Close that one, or use
-`--port 4214`. `--no-browser` starts it without opening a browser window.
-
-For example, the latest forecast:
+Your browser opens DuckDB's viewer, a SQL notebook with every table listed under
+`engine`. The file is opened read-only. Press Enter in the terminal to close it.
+The viewer page loads from `ui.duckdb.org`, so it needs internet access; your
+data stays on your machine. If port 4213 is taken, use `--port 4214`.
 
 ```sql
 SELECT * FROM forecasts WHERE run_id = (SELECT max(run_id) FROM forecasts);
 ```
 
-**Close the viewer before running any other `engine` command.** DuckDB lets
-only one process write to a file, and even a read-only viewer blocks that: an
-engine command started while the viewer is open fails with a lock error naming
-the viewer's process ID.
-
-Opening the file yourself with `duckdb.connect(path, read_only=True)` and then
-starting the viewer does **not** work: read-only applies to the whole session,
-so the viewer cannot create the small database it keeps its notebooks in, and
-fails with `Catalog "_duckdb_ui" does not exist`. `engine ui` avoids this by
-attaching only the engine's file read-only.
-
-If you prefer a desktop tool, [DBeaver](https://dbeaver.io) opens `.duckdb`
-files through its DuckDB driver, and the standalone DuckDB command line installs
-with `winget install DuckDB.cli` (then `duckdb -ui <file>`).
+**Close the viewer before running any other `engine` command.** Even a read-only
+viewer holds DuckDB's file lock, and the other command fails with a lock error
+naming the viewer's process ID. [DBeaver](https://dbeaver.io) also opens
+`.duckdb` files if you prefer a desktop tool.
 
 ---
 
@@ -378,15 +343,10 @@ with `winget install DuckDB.cli` (then `duckdb -ui <file>`).
 pytest
 ```
 
-Expected: **151 passed, 13 deselected** in roughly 15 seconds.
+Expected: **321 passed, 12 deselected**. `pytest -v` lists what each test
+checks.
 
-For the full list of what each test checks:
-
-```bash
-pytest -v
-```
-
-The five deselected tests need something the default run cannot assume:
+The deselected tests need something the default run cannot assume:
 
 | Marker | Needs | Run with |
 | --- | --- | --- |
@@ -413,6 +373,8 @@ ruff format --check .
 | `test_pattern.py` | Classification precedence — intermittency checked before trend/seasonality |
 | `test_metrics.py` | MAE, WAPE, and FVA computed as defined |
 | `test_backtest.py` | **No leakage** — forecast periods always sit strictly after the training cutoff |
+| `test_reason_*.py` | Reasoning layer: signals, measured reactions, evidence checks, adjuster caps, replay without future data, scoring |
+| `test_web_*.py` | Web console: sign-in, client isolation, pages and jobs |
 
 ---
 
@@ -500,17 +462,25 @@ Then re-run steps 1–3. Total: about 42 seconds.
 | `engine forecast` | Forecast forward from end of history | `--client`, `--horizon`, `--model`, `--export` |
 | `engine decide` | Score models on decision cost and set stock levels | `--client`, `--run-id` |
 | `engine publish` | Write a stored forecast into the ERP database | `--client`, `--run-id` |
+| `engine exogenous` | Load context features (prices, promotions, calendars) | `--client`, `--file` |
 | `engine ui` | Browse the client's database in DuckDB's viewer, read-only | `--client`, `--port`, `--no-browser` |
 
+**Reasoning layer** ([section 19](#19-the-reasoning-layer)):
+
+| Command | Purpose | Key options |
+| --- | --- | --- |
+| `engine reason` | Review the latest saved forecast against outside factors (0–3 AI calls) | `--client`, `--dry-run`, `--scenario`, `--llm live\|record\|replay`, `--as-of`, `--full`, `--html` |
+| `engine reason-onboard` | Draft the company profile from ERP data, then apply the admin's answers | `--client`, `--about`, `--answers`, `--confirm` |
+| `engine reason-adjust` | Accept, edit or dismiss a finding (no AI call) | `--client`, `--reason-id`, `--finding`, `--action` |
+| `engine reason-report` | Reopen a saved review offline | `--client`, `--html` |
+| `engine reason-score` | Score past reviews against actual sales | `--client` |
+| `engine reason-cost` | AI calls, tokens and cost for a client | `--client` |
+| `engine web` | Open the web console | `--port`, `--no-open`, `--preview` |
+
 `--horizon` and `--origins` on `backtest` override the client profile for that
-run only; they do not change the file.
-
-`--model` on `forecast` forces one model instead of per-series arbitration —
-useful for comparing a single model's forward projection.
-
-`--file` on `ingest` is required for file readers and rejected for database
-readers, which are located by the client profile instead. Passing it to a
-database reader is an error rather than a silent no-op.
+run only. `--model` on `forecast` forces one model instead of per-series
+arbitration. `--file` on `ingest` is required for file readers and rejected for
+database readers, which the client profile locates instead.
 
 ---
 
@@ -598,9 +568,13 @@ for it instead of ignoring it. See
 
 ```
 config/clients/          Client profiles (YAML, validated on load)
+config/profiles/         Company profiles for the reasoning layer
+config/users.yaml        Web console logins (salted password hashes)
 data/raw/                Source files
+data/demo/               Demo sales, scenario packs and recorded AI answers
 data/processed/          Generated — DuckDB + Parquet, gitignored
-scripts/                 Data preparation and loading utilities
+launch/                  Double-click launchers for the web console
+scripts/                 Data preparation, demo generators, loading utilities
   sql/                   PostgreSQL schema, view and role definitions
 src/engine/
   config/                Typed profile schema and loader
@@ -610,8 +584,14 @@ src/engine/
   forecast/              Model portfolio and per-series arbitration
   evaluate/              Metrics, backtest, scoreboard
   decide/                Inventory policy, decision cost, reporting
+  reason/                Reasoning layer: signals, measured reactions, AI review,
+                         adjuster, checks, reports, scoring
+    catalog/             Driver templates (data sources, not topics)
+    connectors/          News, weather, ENSO, holidays, company CSV files
+    llm/                 OpenAI, Anthropic and Gemini adapters
+  web/                   Web console (FastAPI)
   cli.py                 Terminal interface
-tests/                   164 tests
+tests/                   Unit and integration tests
 ```
 
 ### The model portfolio
@@ -718,6 +698,10 @@ Stated plainly, so nothing here is mistaken for more than it is.
   from files, and re-ingest replaces everything under a source label rather than
   merging. See sections [15](#15-reading-from-postgresql)
   and [16](#16-publishing-forecasts-back).
+- **The reasoning layer's value is not proven yet.** Its demo companies are
+  synthetic, and the AI-adjusted forecast is advisory: stock levels and ERP
+  publishing still use the model's forecast. See
+  [section 19](#19-the-reasoning-layer).
 
 ---
 
@@ -775,14 +759,10 @@ there is nothing to learn from.
 
 ### Caveat on these numbers
 
-The per-segment champion metric was chosen *after* seeing held-out results,
-which makes 631.5 mildly optimistic — the holdout informed a design decision, so
-it is no longer a fully untouched test set. The reasoning behind the choice is
-independent of the score (a default should represent the typical series in its
-segment, not the segment's largest), and the same scale-domination lesson was
-already established in Phase 0. But the honest reading is that Phase 1 leaves
-overall accuracy flat and improves the long tail — not that it lifted the
-headline number.
+The per-segment champion metric was chosen *after* seeing held-out results, so
+631.5 is mildly optimistic. The honest reading is that Phase 1 leaves overall
+accuracy flat and improves the long tail, not that it lifted the headline
+number.
 
 ---
 
@@ -863,11 +843,9 @@ The obvious explanation was panel width: with 12,196 series a pooled model has
 | `lightgbm_global` | **0.467** | **0.452** | **0.461** | **0.458** |
 | `chronos2` | 0.507 | 0.484 | 0.496 | 0.491 |
 
-LightGBM wins at 300 series too, so width is **not** the explanation. The more
-likely remaining account is that the synthetic panel's smooth parametric
-patterns are exactly what a pretrained model extrapolates well, while real
-zero-inflated count demand is better served by a pooled learner on lag features.
-That has not been tested and should not be stated as fact.
+LightGBM wins at 300 series too, so width is **not** the explanation. A likely
+(untested) account is that smooth synthetic patterns suit a pretrained model,
+while real zero-inflated demand suits a pooled learner on lag features.
 
 ### What this does not settle
 
@@ -940,13 +918,9 @@ system) and `erp.v_demand_history` (the view the engine reads). The view does
 the renaming and the monthly aggregation, which is why a source that posts
 daily lines would need no engine change.
 
-**The view must expose quantity as `double precision`.** The base table keeps
-`NUMERIC(18,3)` — exact decimal, as a system of record should — but the ADBC
-driver maps every PostgreSQL `NUMERIC` to an opaque type that arrives as text.
-Text parses into a float correctly further downstream, so an uncast view
-reconciles perfectly and looks fine while depending entirely on string
-formatting. The reader rejects a non-numeric quantity column outright rather
-than let that pass.
+**The view must expose quantity as `double precision`.** The ADBC driver maps
+PostgreSQL `NUMERIC` to text, so the base table keeps `NUMERIC(18,3)` and the
+view casts it. The reader rejects a non-numeric quantity column outright.
 
 The script is re-runnable: it drops and recreates the view (`CREATE OR REPLACE`
 cannot change a column's type) and reinstates the engine's grant afterwards.
@@ -1050,10 +1024,9 @@ asserts that the engine's role cannot insert.
 - **Exogenous features from the database.** `engine exogenous` still reads a
   file. Teknic has no context features, so there was nothing to test a database
   path against, and untested code is worse than absent code.
-- **Write-back.** Forecasts stay in DuckDB with CSV export. Publishing them to
-  PostgreSQL needs a second role with INSERT rights and a schema the ERP agrees
-  to read — a separate piece of work.
 - **Incremental extraction.** See 15.8.
+
+Write-back is built: see [section 16](#16-publishing-forecasts-back).
 
 ---
 
@@ -1298,20 +1271,13 @@ the clustering, three of the four models miss that:
 | `seasonal_naive` | 87.4% | [85.0%, 89.7%] | too narrow |
 | `lightgbm_global` | 86.8% | [84.0%, 89.3%] | too narrow |
 
-The deviations are real but small, and they cannot be fixed inside the models.
-The naive family estimates its interval from about two dozen residuals per
-series, where the empirical upper quantile is biased low. The gradient-boosted
-model winsorizes its training target at 0.995 — clipping exactly the tail its
-upper quantile is trying to find — and that winsorization exists to fix an
-earlier bug. Chronos-2's quantiles come out of pretrained weights.
-
-So the correction is **conformal and applied afterwards**, identically to every
-model: measure how far each quantile actually sat from the demand it claimed to
-cover, and shift it by that much. Offsets are fitted on the backtest's earlier
-origins and never on the final one, the same split arbitration uses. They are
-expressed as a multiple of each series' mean demand, because demand here spans
-four orders of magnitude and a raw unit offset would swamp small series and
-vanish on large ones.
+The deviations are real but small, and they cannot be fixed inside the models
+(too few residuals for the naive family, a winsorized target for LightGBM,
+pretrained weights for Chronos-2). So the correction is **conformal and applied
+afterwards**, identically to every model: measure how far each quantile actually
+sat from the demand it claimed to cover, and shift it by that much. Offsets are
+fitted on the backtest's earlier origins, never the final one, and scaled by
+each series' mean demand.
 
 It is on by default:
 
@@ -1496,10 +1462,99 @@ raw traceback.
 
 ## 19. The reasoning layer
 
-An optional layer that adds external context to a saved monthly forecast. It
-answers "what outside this company's sales history could move these numbers, and
-by how much?" It does this for any company through configuration: a `reasoning:`
-section in the client profile and a company profile in `config/profiles/`.
+The forecasting models learn only from a company's own sales history. They know
+what is normal (the season, the trend), but they cannot see a heatwave coming, a
+weak monsoon, a festival that moves from March to February, or a duty change in
+the news. The reasoning layer answers one question each month:
+
+> **What changed outside this company that could affect its forecast, and what
+> evidence do we have?**
+
+The idea in one line:
+
+> **change in sales ≈ how unusual the outside world will be × how strongly this
+> company reacts**
+
+### 19.1 What it does
+
+After `engine forecast`, a review:
+
+1. **Rolls items up into product families** and pins the saved forecast it is
+   reviewing.
+2. **Collects signals for each driver** the company watches (see 19.2), without
+   AI: seasonal weather outlooks against the 10-year normal, NOAA's El Niño / La
+   Niña status, news on inputs, policy and markets, and any company CSV files.
+   It also runs a broad news scan for anything no driver covers.
+3. **Measures how this company reacted before.** Python fits each family's past
+   sales against past weather surprises (or a company indicator), and tests
+   every public holiday for a moving-date effect. Only effects that beat chance
+   after allowing for the number of tests are passed on.
+4. **Skips what has not changed.** A driver with nothing new keeps last month's
+   finding at no cost. A quiet month makes no AI call at all.
+5. **AI call 1, what changed?** The model reads the whole packet and proposes
+   findings per family and month, each with an evidence label and citations.
+6. **Python checks every finding** (see 19.3), then **AI call 2** sees the
+   forecast itself and writes the **adjusted forecast**: a family-month moves
+   only where a checked finding gives a reason.
+7. **Reports** for managers (HTML), plus Markdown, JSON and a CSV the ERP can
+   read with both the model's and the adjusted numbers.
+
+Every review ends in one of three plain answers: **changes found** (each with
+its evidence and effect), **nothing important changed** (with the sources
+checked; a normal result), or **incomplete** (a source failed, and the review
+names it rather than claiming nothing changed).
+
+### 19.2 One engine, any company
+
+Nothing in the code is about a particular industry. Everything company-specific
+lives in a **company profile** (`config/profiles/<client>.yaml`): its product
+families, inputs and regions, and the **drivers** to watch. Each driver pairs a
+plain-language mechanism with a data-source template from
+`src/engine/reason/catalog/` (`seasonal_weather`, `enso`, `heatwave`,
+`festival`, `commodity_news`, `policy_news`, `topic_news`, `indicator`,
+`notices`, …). The catalogue lists tools, not topics.
+
+`engine reason-onboard` drafts the profile with AI from the ERP product list, a
+sales summary and a short description, and asks the admin its open questions in
+one batch. For example:
+
+| Company | Drivers it might watch | What the model alone misses |
+| --- | --- | --- |
+| Packaged water | El Niño, regional heat outlook, heatwaves, PET resin price | A hotter-than-normal spring lifts demand beyond the usual seasonal peak |
+| Winter clothing | Winter temperature outlook, tourist arrivals at winter destinations | A colder winter or a busier ski season lifts jacket sales |
+| Paints | Monsoon rainfall, moving festivals, crude-linked input prices | An early monsoon or a festival shifting months moves repainting demand between months |
+
+### 19.3 Keeping it honest
+
+The AI proposes; Python checks. Every correction is shown on the finding.
+
+| Evidence | Meaning | Python's check |
+| --- | --- | --- |
+| measured | A number from the company's own sales history | Must cite that measure, beat normal month-to-month variation, and stay within 1.5× its size |
+| sourced | A sentence quoted from a stored article | The quote must really appear in the source, or it becomes judgment |
+| judgment | The model's own estimate | Capped (default ±10%; ±5% for new factors from the news scan) |
+| cost / supply risk | An alert only | No quantity change |
+
+The adjusted forecast must cite a checked finding for that family and month, go
+in its direction, and stay within `adjuster.max_change_pct` (default ±50%).
+Changes that fail are dropped or capped and listed. Planners can accept, edit or
+dismiss any finding, and the forecast is recomputed with no AI call.
+
+### 19.4 Cost, providers and replay
+
+- **Cents, not dollars.** It reasons per product family, not per SKU, sends one
+  compact packet per call, and caches unchanged drivers. A typical review is 0–3
+  calls, capped by `max_calls_per_run` and `max_input_tokens`. `--dry-run` shows
+  the drivers, what changed and the estimated cost before spending anything.
+- **OpenAI, Anthropic or Gemini**, chosen per client in `reasoning.llm`.
+- **Record and replay.** `--llm record` saves the answers; `--llm replay` runs
+  the same review offline at no cost. Scenario packs (`data/demo/scenarios/`)
+  replace live news and weather so a demo is repeatable.
+- **Past-month replay and scoring.** `--as-of` reruns a review as of a past date,
+  seeing only what existed then. `engine reason-score` then compares the model,
+  the rule-based band and the AI-adjusted forecast with what actually sold.
+
+### 19.5 Try it
 
 ```powershell
 pip install -e ".[openai]"          # or .[anthropic] / .[gemini]
@@ -1511,17 +1566,37 @@ engine forecast --client demo_aquapure --horizon 6
 engine reason   --client demo_aquapure --scenario data/demo/scenarios/aquapure_el_nino.json --dry-run
 ```
 
-`--dry-run` shows the drivers, what changed and the estimated cost without calling a
-model. Design, cost model, customization and the full runbook are in
-[docs/reasoning.md](docs/reasoning.md).
+Drop `--dry-run` and set `OPENAI_API_KEY` to run the review for real.
 
-The same features are available in a local web app, alongside the CLI:
+### 19.6 The web console
 
 ```powershell
 pip install -e ".[web,openai]"
 engine web                          # opens http://127.0.0.1:8000
 ```
 
-Or double-click `launch/web.bat`. `launch/web_preview.bat` shows every page working without an API key,
-using sample answers on a copy of the data.
+Or double-click `launch/web.bat`. Everyone signs in (`config/users.yaml`, salted
+hashes). An **admin** login sees every client, adds new ones, and manages AI
+settings and cost. A **client** login sees only its own company. The console
+covers the portfolio, forecasts, reviews and findings, the company profile and
+AI cost, and it calls the same functions as the CLI. `launch/web_preview.bat`
+shows every page working without an API key, using sample answers on a copy of
+the data.
+
+**The demo logins share one password. Change them before anyone else can reach
+the app.**
+
+### 19.7 Limits
+
+- Monthly forecasts only.
+- Weather outlooks are regional model output: indicative, not bias-corrected.
+- Measured reactions need history. With 2–3 years a real effect often shows only
+  as "weak" (direction only); five or more years make a clear measure likely.
+- The adjusted forecast is advisory. Stock policy and ERP publishing keep using
+  the model's forecast.
+- Its value is not proven yet. Score it on past months with `--as-of` and
+  `reason-score`, and on live reviews once actual sales arrive.
+
+Design, every setting, the full runbook and storage tables are in
+[docs/reasoning.md](docs/reasoning.md).
 
