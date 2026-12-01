@@ -175,10 +175,14 @@ def _validate(
         flags.append("quote_not_found_downgraded")
     basis = ""
     if tier == "measured":
+        # A copy measured together with another driver points to that measure; it is not
+        # one itself.
         match = [
             measured[key]
             for key in cited
-            if key in measured and measured[key].get("family_id") == raw.family_id
+            if key in measured
+            and measured[key].get("family_id") == raw.family_id
+            and not measured[key].get("pooled_with")
         ]
         up = raw.direction == "up" or (raw.direction != "down" and low + high >= 0)
         reactions = [m for m in match if m.get("by_month")]

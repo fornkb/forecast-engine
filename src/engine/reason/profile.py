@@ -185,6 +185,7 @@ def resolve(
         "country": country,
         "country_name": COUNTRY_NAMES.get(country.upper(), country),
         "region_name": region.name if region else "",
+        **template.default_params,
         **driver.params,
     }
     missing = [name for name in template.required_params if name not in driver.params]
@@ -352,10 +353,13 @@ the data sources the engine can query. Propose:
   SOURCES) that gives evidence about it, with every required param filled. List only families
   the mechanism plausibly reaches: Python measures each listed family's past reaction, and an
   implausible family only adds noise. A weather source measures automatically how each listed
-  family's sales reacted to unusual temperature and rain in that region in past months, so it
-  needs no analog months; add param months (comma-separated calendar month numbers, 1-12) when
-  the mechanism applies only in some months, so the reaction is measured and used only there.
-  A region
+  family's sales reacted to unusual weather in that region in past months, so it needs no
+  analog months. Give it param measure: the weather the mechanism is about (temperature, rain,
+  or temperature,rain), or none when the mechanism works through supply or cost rather than
+  through how much customers buy; and param months (comma-separated calendar month numbers,
+  1-12) when the mechanism applies only in some months, so the reaction is measured and used
+  only there. Every extra measurement raises the bar for all of them, so measure only what the
+  mechanism names. A region
   param is exactly one region id from your regions. One cause is one driver: watch it at its
   most representative place, and add a second place only where it would plausibly behave
   differently (for example where an input comes from rather than where it sells). Include a
@@ -432,6 +436,7 @@ def _catalog_text(catalog: dict[str, DriverTemplate], keep: frozenset[str] = fro
     return "\n".join(
         f"- {item.id}: {item.description} Required params: "
         f"{', '.join(item.required_params) or 'none'}."
+        + (f" Optional params: {', '.join(item.optional_params)}." if item.optional_params else "")
         for item in catalog.values()
         if item.listed or item.id in keep
     )

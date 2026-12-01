@@ -169,6 +169,7 @@ drivers:
     or disrupt harvests, tightening seed supply for the Bharatpur expeller.
   params:
     region: rajasthan
+    measure: none
   enabled: true
 - id: haryana_mustard_weather
   template: seasonal_weather
@@ -178,6 +179,7 @@ drivers:
     disrupt harvests, tightening seed supply for the Bharatpur expeller.
   params:
     region: haryana
+    measure: none
   enabled: true
 - id: madhya_pradesh_mustard_weather
   template: seasonal_weather
@@ -187,6 +189,7 @@ drivers:
     or disrupt harvests, tightening seed supply for the Bharatpur expeller.
   params:
     region: madhya_pradesh
+    measure: none
   enabled: true
 - id: soybean_oil_supply
   template: commodity_news
@@ -342,6 +345,7 @@ drivers:
     the normal winter peak already in the forecast; a warmer one lowers it.
   params:
     region: rajasthan
+    measure: temperature
     months: 11,12,1,2
     analog_periods: 2024-01
     analog_label: The January 2024 northern cold wave lifted mustard-oil sales.
@@ -354,6 +358,7 @@ drivers:
     the normal winter peak already in the forecast; a warmer one lowers it.
   params:
     region: delhi_ncr
+    measure: temperature
     months: 11,12,1,2
     analog_periods: 2024-01
     analog_label: The January 2024 northern cold wave lifted mustard-oil sales.
@@ -366,6 +371,7 @@ drivers:
     the normal winter peak already in the forecast; a warmer one lowers it.
   params:
     region: haryana
+    measure: temperature
     months: 11,12,1,2
     analog_periods: 2024-01
     analog_label: The January 2024 northern cold wave lifted mustard-oil sales.
@@ -378,6 +384,7 @@ drivers:
     the normal winter peak already in the forecast; a warmer one lowers it.
   params:
     region: uttar_pradesh
+    measure: temperature
     months: 11,12,1,2
     analog_periods: 2024-01
     analog_label: The January 2024 northern cold wave lifted mustard-oil sales.
@@ -393,6 +400,7 @@ drivers:
     15 kg tins beyond the normal seasonal slowdown; a cooler season supports it.
   params:
     region: rajasthan
+    measure: temperature
     months: 4,5,6
     analog_periods:
     - 2024-05
@@ -410,6 +418,7 @@ drivers:
     15 kg tins beyond the normal seasonal slowdown; a cooler season supports it.
   params:
     region: delhi_ncr
+    measure: temperature
     months: 4,5,6
     analog_periods:
     - 2024-05
@@ -427,6 +436,7 @@ drivers:
     15 kg tins beyond the normal seasonal slowdown; a cooler season supports it.
   params:
     region: haryana
+    measure: temperature
     months: 4,5,6
     analog_periods:
     - 2024-05
@@ -444,6 +454,7 @@ drivers:
     15 kg tins beyond the normal seasonal slowdown; a cooler season supports it.
   params:
     region: uttar_pradesh
+    measure: temperature
     months: 4,5,6
     analog_periods:
     - 2024-05

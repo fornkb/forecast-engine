@@ -1,9 +1,11 @@
-"""Forecast Engine v2 web app: a console for the ERP provider's team.
+"""Forecast Engine v2 web app: the ERP provider's console and each client company's pages.
 
-Portfolio of client companies → one client's summary, forecast, external-factor
-reviews, company profile and settings. Every action calls the same
-function as its CLI command (`engine forecast`, `engine reason*`). Slow work runs
-as a background job the page follows.
+Everyone signs in (auth.py). The ERP provider's admin sees the portfolio of client
+companies, adds new ones, and opens any client's summary, forecast, external-factor reviews,
+company profile and settings. A client login sees only its own company's pages, without AI
+settings, AI cost or demo controls. Every action calls the same function as its CLI command
+(`engine ingest`, `engine forecast`, `engine reason*`). Slow work runs as a background job
+the page follows.
 """
 
 from __future__ import annotations
@@ -18,11 +20,12 @@ from pathlib import Path
 from typing import Annotated
 from urllib.parse import quote, unquote, urlsplit
 
-from fastapi import FastAPI, Form, Request
+from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from engine.config.loader import project_root
 from engine.config.schema import ClientProfile
 from engine.reason import store as records
 from engine.reason.adjust import active
@@ -57,7 +60,8 @@ from engine.reason.run import (
 )
 from engine.reason.schemas import Driver, Override, ReasoningError, ReasonRun
 from engine.reason.score import score_run
-from engine.web import insights
+from engine.web import insights, newclient
+from engine.web.auth import COOKIE, SESSION_HOURS, Sessions, User, Users, safe_next
 from engine.web.charts import BAND_LABEL, compact, sparkline, trend_chart
 from engine.web.icons import icon
 from engine.web.jobs import Busy, JobRunner
@@ -207,12 +211,20 @@ def create_app(
 
     # ----------------------------------------------------------------- helpers
 
-    def planner(request: Request) -> str:
-        name = unquote(request.cookies.get("planner", "")).strip()
-        return re.sub(r"[^\w .@-]", "", name)[:60]
+    clients_dir = ws.config_dir or project_root() / "config" / "clients"
+    stores_dir = ws.store_root or project_root() / "data" / "processed"
+    users = Users(clients_dir.parent / "users.yaml")
+    sessions = Sessions(stores_dir / ".web_secret")
+
+    def current(request: Request) -> User:
+        return request.state.user
 
     def actor(request: Request) -> str:
-        return planner(request) or "web user"
+        """Who did it, for the audit trail: the signed-in login."""
+        return current(request).username
+
+    def home(user: User) -> str:
+        return "/" if user.is_admin else f"/c/{quote(user.client_id)}"
 
     def sidebar() -> list[dict]:
         items = []
@@ -227,14 +239,16 @@ def create_app(
         context.setdefault("section", "client" if context["client_id"] else "")
         if context["client_id"] and "head" not in context:
             context["head"] = client_status(ws, context["client_id"])
+        user = getattr(request.state, "user", None)
         return templates.TemplateResponse(
             request,
             name,
             {
-                "planner": planner(request),
+                "user": user,
+                "is_admin": bool(user and user.is_admin),
                 "ok": request.query_params.get("ok", ""),
                 "err": request.query_params.get("err", ""),
-                "clients_nav": sidebar(),
+                "clients_nav": sidebar() if user and user.is_admin else [],
                 "today_label": datetime.now().strftime("%a %d %b %Y"),
                 **context,
             },
@@ -264,9 +278,187 @@ def create_app(
                 return PlainTextResponse("Cross-site request refused.", status_code=403)
         return await call_next(request)
 
+    def client_may(user: User, request: Request) -> bool | str:
+        """What a client login may open: its own company's pages, nothing else.
+
+        True = allowed; a string = redirect there; False = not found (other companies'
+        pages are never confirmed to exist).
+        """
+        parts = [unquote(p) for p in request.url.path.strip("/").split("/") if p]
+        if not parts or parts == ["switch"]:
+            return home(user)
+        if parts == ["logout"]:
+            return True
+        if parts[0] == "c" and len(parts) >= 2:
+            if parts[1] != user.client_id:
+                return False
+            # AI settings and cost stay with the ERP provider.
+            return len(parts) < 3 or parts[2] != "settings" or home(user)
+        if parts[0] == "api" and len(parts) == 3 and parts[1] == "jobs":
+            job = runner.get(parts[2])
+            return job is not None and job.client_id == user.client_id
+        return False
+
+    @app.middleware("http")
+    async def require_login(request: Request, call_next):
+        path = request.url.path
+        if path == "/login" or path.startswith("/static/"):
+            return await call_next(request)
+        name = sessions.read(request.cookies.get(COOKIE))
+        user = users.get(name) if name else None
+        if user is None:
+            if path.startswith("/api/"):
+                return JSONResponse({"status": "signed_out"}, status_code=401)
+            target = path + (f"?{request.url.query}" if request.url.query else "")
+            return RedirectResponse(f"/login?next={quote(target, safe='')}", status_code=303)
+        request.state.user = user
+        if not user.is_admin:
+            allowed = client_may(user, request)
+            if isinstance(allowed, str):
+                return RedirectResponse(allowed, status_code=303)
+            if not allowed:
+                if path.startswith("/api/"):
+                    return JSONResponse({"status": "missing"}, status_code=404)
+                return page(request, "error.html", status_code=404, message="Page not found.")
+        return await call_next(request)
+
     @app.exception_handler(NotFound)
     async def not_found(request: Request, exc: NotFound):
         return page(request, "error.html", status_code=404, message=str(exc))
+
+    # ----------------------------------------------------------------- sign-in
+
+    def login_page(request: Request, error: str = "", target: str = "", status_code=200):
+        return templates.TemplateResponse(
+            request,
+            "login.html",
+            {"error": error, "next": target},
+            status_code=status_code,
+        )
+
+    @app.get("/login", response_class=HTMLResponse)
+    def login_form(request: Request, next: str = ""):
+        name = sessions.read(request.cookies.get(COOKIE))
+        user = users.get(name) if name else None
+        if user is not None:
+            return RedirectResponse(home(user), status_code=303)
+        return login_page(request, target=safe_next(next, ""))
+
+    @app.post("/login", response_class=HTMLResponse)
+    def login(
+        request: Request,
+        username: str = Form(""),
+        password: str = Form(""),
+        next: str = Form(""),
+    ):
+        user = users.authenticate(username, password)
+        if user is None:
+            return login_page(
+                request, "Wrong login name or password.", safe_next(next, ""), status_code=401
+            )
+        target = safe_next(next, home(user))
+        if not user.is_admin and not target.startswith(f"/c/{quote(user.client_id)}"):
+            target = home(user)
+        response = RedirectResponse(target, status_code=303)
+        response.set_cookie(
+            COOKIE,
+            sessions.issue(user),
+            max_age=SESSION_HOURS * 3600,
+            httponly=True,
+            samesite="lax",
+            path="/",
+        )
+        return response
+
+    @app.post("/logout")
+    def logout():
+        response = RedirectResponse("/login", status_code=303)
+        response.delete_cookie(COOKIE, path="/")
+        return response
+
+    # -------------------------------------------------------------- add client
+
+    def new_client_page(request: Request, form: dict | None = None, error: str = "", code=200):
+        return page(
+            request,
+            "client_new.html",
+            status_code=code,
+            section="new_client",
+            form={"currency": "INR", **(form or {})},
+            error=error,
+            columns=newclient.COLUMNS_HELP,
+            currencies=newclient.CURRENCIES,
+        )
+
+    @app.get("/clients/new", response_class=HTMLResponse)
+    def new_client_form(request: Request):
+        return new_client_page(request)
+
+    @app.get("/clients/template.csv")
+    def new_client_sample():
+        return PlainTextResponse(
+            newclient.SAMPLE_CSV,
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="sales_template.csv"'},
+        )
+
+    @app.post("/clients/new", response_class=HTMLResponse)
+    async def add_client(
+        request: Request,
+        name: str = Form(""),
+        client_id: str = Form(""),
+        currency: str = Form("INR"),
+        about: str = Form(""),
+        username: str = Form(""),
+        password: str = Form(""),
+        file: Annotated[UploadFile | None, File()] = None,
+    ):
+        form = {
+            "name": name,
+            "client_id": client_id,
+            "currency": currency,
+            "about": about,
+            "username": username,
+        }
+        if preview:
+            return new_client_page(request, form, "Adding clients is off in preview mode.", 403)
+        data = await file.read(newclient.MAX_UPLOAD_BYTES + 1) if file is not None else b""
+        try:
+            users.validate_new(username, password)
+            made = newclient.create(
+                clients_dir,
+                stores_dir / newclient.slug(client_id or name),
+                ws.client_ids(),
+                name=name,
+                client_id=client_id,
+                currency=currency,
+                data=data,
+                about=about,
+            )
+            users.add(username, password, "client", made.client_id)
+        except ValueError as exc:  # SetupError and login problems
+            return new_client_page(request, form, str(exc), 422)
+        summary = (
+            f"{made.name} added: {made.series} series, {made.months} months. "
+            f"Login {username.strip().lower()} can sign in now."
+        )
+        if pipeline is None:
+            return back(
+                f"/c/{made.client_id}",
+                ok=summary + " Load its data with `engine ingest` and `engine forecast`.",
+            )
+        horizon = ws.load(made.client_id)[0].evaluation.horizon
+
+        def setup() -> str:
+            pipeline("ingest", made.client_id, file=made.sales_path)
+            pipeline("forecast", made.client_id, horizon=horizon)
+            return summary
+
+        try:
+            job = runner.submit(made.client_id, "setup", setup)
+        except Busy as exc:
+            return back(f"/c/{made.client_id}", err=str(exc))
+        return back(f"/c/{made.client_id}/jobs/{job.id}")
 
     # --------------------------------------------------------------- portfolio
 
@@ -445,6 +637,7 @@ def create_app(
 
     @app.post("/c/{client_id}/review")
     def start_review(
+        request: Request,
         client_id: str,
         action: str = Form("run"),
         llm_mode: str = Form("live"),
@@ -455,6 +648,9 @@ def create_app(
     ):
         client, store = ws.load(client_id)
         here = f"/c/{client_id}/reviews"
+        if not current(request).is_admin:
+            # A client runs a real review of today: no cost estimates, demo packs or replays.
+            action, llm_mode, scenario, as_of = "run", "live", "", ""
         try:
             if llm_mode not in MODES:
                 raise ReasoningError(f"Unknown AI mode {llm_mode!r}")
@@ -482,7 +678,7 @@ def create_app(
         job = runner.get(job_id)
         if job is None or job.client_id != client_id:
             raise NotFound("This job is no longer in memory (the server was restarted).")
-        tab = "forecast" if job.kind in ("forecast", "backtest") else "reviews"
+        tab = "forecast" if job.kind in ("forecast", "backtest", "setup") else "reviews"
         # Read the status once: the job runs in another thread and may finish while this
         # page renders. Only an explicit failure shows the failure card; anything else
         # shows progress, and the page's poll reloads it into the result.
@@ -494,6 +690,8 @@ def create_app(
                 return back(f"/c/{client_id}/profile", ok=job.result)
             if job.kind == "forecast":
                 return back(f"/c/{client_id}/forecast", ok="Forecast refreshed.")
+            if job.kind == "setup":
+                return back(f"/c/{client_id}", ok=f"{job.result} First forecast made.")
             if job.kind == "backtest":
                 return back(f"/c/{client_id}/forecast", ok="Backtest finished. Accuracy updated.")
             return page(
@@ -724,6 +922,7 @@ def create_app(
             client_id=client_id,
             tab="profile",
             job=runner.running(client_id),
+            about_default=newclient.about_text(store.path.parent),
             **profile_context(client, store),
         )
 
@@ -775,7 +974,7 @@ def create_app(
         if preview:
             return back(f"/c/{client_id}/profile", err=READ_ONLY)
         client, store = ws.load(client_id)
-        mode = kwargs.pop("llm_mode")
+        mode = kwargs.pop("llm_mode") if current(request).is_admin else "live"
         who = actor(request)
         if mode not in MODES:
             return back(f"/c/{client_id}/profile", err=f"Unknown AI mode {mode!r}")

@@ -191,3 +191,29 @@ def test_direction_only_findings_reach_the_adjuster_but_cost_findings_do_not():
         f.finding_id
         for f in adjuster.candidates([sized, direction_only, cost, unsourced, priced_in])
     ] == ["F1", "F2"]
+
+
+def test_a_change_past_its_measured_size_is_not_called_measured(tmp_path):
+    view = _view(tmp_path)
+    findings = [_finding("F1", "bottles", "up", 2, 4, tier="measured")]
+
+    def change(pct):
+        return {
+            "family_id": "bottles",
+            "month": "2027-04",
+            "customers": [],
+            "change_pct": pct,
+            "low_pct": pct - 1,
+            "high_pct": pct + 1,
+            "finding_ids": ["F1"],
+            "basis": "measured",
+            "reasoning": "x",
+        }
+
+    within = AdjustOut.model_validate({"summary": "", "changes": [change(4.5)]})
+    beyond = AdjustOut.model_validate({"summary": "", "changes": [change(12)]})
+    (kept,), _ = adjuster.check(within, findings, view, 50)
+    assert kept.basis == "measured"
+    (kept,), _ = adjuster.check(beyond, findings, view, 50)
+    assert kept.basis == "ai_estimate" and kept.change_pct == 12  # the number stays the AI's
+    assert "beyond_measured_size_relabelled_ai_estimate" in kept.flags

@@ -22,7 +22,7 @@
       <form method="post" action="/c/{{ head.client_id }}/backtest" data-busy><button class="secondary" title="Re-scores every model on past data. Takes a few minutes.">{{ icon('target') }} Run backtest</button></form>
     </div>
     {% else %}
-    <span class="small muted">{% if preview %}Off in preview mode.{% else %}Run <code>engine forecast --client {{ head.client_id }}</code> in a terminal.{% endif %}</span>
+    <span class="small muted">{% if preview %}Off in preview mode.{% elif is_admin %}Run <code>engine forecast --client {{ head.client_id }}</code> in a terminal.{% else %}Ask your ERP provider to refresh the forecast.{% endif %}</span>
     {% endif %}
   </div>
 </section>

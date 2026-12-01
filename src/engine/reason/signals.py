@@ -215,23 +215,60 @@ def _scoped(driver: ResolvedDriver, months: list[date]) -> list[date]:
     return months if allowed is None else [m for m in months if m.month in allowed]
 
 
-def measured_from_weather(driver: ResolvedDriver, signals: list[Signal], ctx: Context):
-    """How each family's sales reacted to unusual weather in the driver's region, in every
-    past month, applied to the outlook. Both directions: colder and warmer both count."""
+WEATHER_WORDS = {
+    "temperature": "temp",
+    "temp": "temp",
+    "heat": "temp",
+    "cold": "temp",
+    "rain": "rain",
+    "rainfall": "rain",
+    "precipitation": "rain",
+}
+NO_MEASURE = {"none", "off", "no", "false"}
+
+
+def driver_weather(driver: ResolvedDriver) -> tuple[list[str], bool]:
+    """Which weather a driver's mechanism is about (`measure` param), and whether it said so.
+
+    "temperature", "rain", "temperature,rain" or a list; "none" = measure no reaction (a
+    mechanism about supply or cost, not about how much customers buy). Unset = both.
+    """
+    value = driver.params.get("measure")
+    if value is False:  # YAML reads a bare `no` / `off` as false
+        return [], True
+    if value in (None, "", []):
+        return ["temp", "rain"], False
+    items = value if isinstance(value, list) else str(value).replace(";", ",").split(",")
+    words = [str(item).strip().lower() for item in items]
+    if any(word in NO_MEASURE for word in words):
+        return [], True
+    found = list(dict.fromkeys(WEATHER_WORDS[w] for w in words if w in WEATHER_WORDS))
+    return (found, True) if found else (["temp", "rain"], False)
+
+
+def reactions_from_weather(
+    driver: ResolvedDriver, signals: list[Signal], ctx: Context
+) -> list[sensitivity.Reaction]:
+    """How each family's sales reacted to unusual weather in the driver's region in past
+    months, in the mechanism's own months, for the weather it is about. Both directions."""
+    wanted, said = driver_weather(driver)
+    months = _scoped(driver, ctx.months)
+    if not wanted or not months:
+        return []
     found = []
     for signal in signals:
         if signal.kind != "weather" or not signal.ok or not signal.data.get("history"):
             continue
         place = f"{signal.data.get('region_name') or signal.data.get('region')} weather"
         label = (
-            "observed weather (best-case test)"
+            "outlook (perfect-outlook test)"
             if signal.data.get("outlook_kind") == "observed"
             else "outlook"
         )
         history = signal.data["history"]
         outlook = signal.data.get("months", [])
-        for variable in (
-            sensitivity.Variable(
+        variables = {
+            "temp": sensitivity.Variable(
                 key="temp",
                 label="temperature",
                 unit="°C",
@@ -239,8 +276,9 @@ def measured_from_weather(driver: ResolvedDriver, signals: list[Signal], ctx: Co
                 history=_series(history, "temp_anomaly_c"),
                 outlook=_series(outlook, "temp_anomaly_c"),
                 outlook_label=label,
+                poolable=True,
             ),
-            sensitivity.Variable(
+            "rain": sensitivity.Variable(
                 key="rain",
                 label="rain",
                 unit=" mm",
@@ -249,27 +287,32 @@ def measured_from_weather(driver: ResolvedDriver, signals: list[Signal], ctx: Co
                 outlook=_series(outlook, "rain_anomaly_mm"),
                 outlook_label=label,
                 step=10.0,
+                poolable=True,
             ),
-        ):
-            months = _scoped(driver, ctx.months)
-            if not months:
-                continue
-            measured = sensitivity.measure(
-                driver.id, driver.families, ctx.history, variable, months, signal.source_ref
+        }
+        for key in wanted:
+            found += sensitivity.plan(
+                driver.id,
+                driver.families,
+                variables[key],
+                months,
+                signal.source_ref,
+                season=driver_months(driver),
+                # Unasked rain with no usable reaction adds noise, not evidence: drop it. A
+                # check the mechanism asked for stays visible, so "checked" is shown.
+                show_empty=said or key == "temp",
             )
-            # A variable with no usable reaction anywhere adds noise, not evidence: keep the
-            # temperature check visible (so "checked" is shown), drop an empty rain one.
-            if variable.key == "rain":
-                measured = [m for m in measured if m.data.get("by_month")]
-            found += measured
     return found
 
 
-def measured_from_indicator(driver: ResolvedDriver, signals: list[Signal], ctx: Context):
+def reactions_from_indicator(
+    driver: ResolvedDriver, signals: list[Signal], ctx: Context
+) -> list[sensitivity.Reaction]:
     """How each family's sales reacted to a company indicator running above or below its own
     trend and season, applied to the indicator's values for the forecast months."""
     span = sensitivity.history_window(ctx.history)
-    if span is None:
+    months = _scoped(driver, ctx.months)
+    if span is None or not months:
         return []
     found = []
     for signal in signals:
@@ -280,14 +323,10 @@ def measured_from_indicator(driver: ResolvedDriver, signals: list[Signal], ctx: 
             for month, value in signal.data.get("series", {}).items()
         }
         history, ahead = sensitivity.surprises(series, span[1])
-        months = _scoped(driver, ctx.months)
-        if not months:
-            continue
         step = driver.params.get("step")
-        found += sensitivity.measure(
+        found += sensitivity.plan(
             driver.id,
             driver.families,
-            ctx.history,
             sensitivity.Variable(
                 key="indicator",
                 label=str(signal.data.get("label") or driver.id),
@@ -300,8 +339,19 @@ def measured_from_indicator(driver: ResolvedDriver, signals: list[Signal], ctx: 
             ),
             months,
             signal.source_ref,
+            season=driver_months(driver),
         )
     return found
+
+
+def measured_from_weather(driver: ResolvedDriver, signals: list[Signal], ctx: Context):
+    """Weather reactions of one driver judged on their own (`collect` judges all together)."""
+    return sensitivity.finish(reactions_from_weather(driver, signals, ctx), ctx.history)
+
+
+def measured_from_indicator(driver: ResolvedDriver, signals: list[Signal], ctx: Context):
+    """Indicator reactions of one driver judged on their own (`collect` judges all together)."""
+    return sensitivity.finish(reactions_from_indicator(driver, signals, ctx), ctx.history)
 
 
 def _fetch(
@@ -342,6 +392,8 @@ def collect(
     """Return one DriverState per driver plus counts of live fetches and cache hits."""
     before = {state.driver_id: state for state in (previous.drivers if previous else [])}
     states, stats = [], {"fetched": 0, "cached": 0, "scenario": 0, "errors": 0}
+    gathered: list[tuple[ResolvedDriver, list[Signal]]] = []
+    reactions: list[sensitivity.Reaction] = []
     for driver in drivers:
         signals: list[Signal] = []
         if driver.error:
@@ -376,8 +428,18 @@ def collect(
                         )
                     )
             signals += measured_from_params(driver, ctx)
-            signals += measured_from_weather(driver, signals, ctx)
-            signals += measured_from_indicator(driver, signals, ctx)
+            reactions += reactions_from_weather(driver, signals, ctx)
+            reactions += reactions_from_indicator(driver, signals, ctx)
+        gathered.append((driver, signals))
+
+    # Every reaction tested in this review is judged together: the more tests on a family,
+    # the higher the bar for calling one of them clear (sensitivity.finish).
+    measured: dict[str, list[Signal]] = {}
+    for signal in sensitivity.finish(reactions, ctx.history):
+        measured.setdefault(signal.driver_id, []).append(signal)
+
+    for driver, found in gathered:
+        signals = found + measured.get(driver.id, [])
         old = before.get(driver.id)
         seen_before = set(old.seen_urls) if old else set()
         urls = [a.url for s in signals if s.ok for a in s.articles]

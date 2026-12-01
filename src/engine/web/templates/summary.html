@@ -20,7 +20,7 @@
 <section class="card empty">
   <h3>No saved forecast yet</h3>
   <p>Load this client's sales history and run the forecast, then come back here.</p>
-  <p><code>engine ingest --client {{ head.client_id }} --file …</code> → <code>engine forecast --client {{ head.client_id }}</code></p>
+  {% if is_admin %}<p><code>engine ingest --client {{ head.client_id }} --file …</code> → <code>engine forecast --client {{ head.client_id }}</code></p>{% else %}<p class="muted">Your ERP provider is loading your sales history.</p>{% endif %}
 </section>
 {% else %}
 <div class="kpis">
@@ -105,7 +105,7 @@
     <div class="empty"><h3>No review yet</h3><p>Check this forecast against weather, commodity prices, festivals and news.</p>
       <a class="btn" href="/c/{{ head.client_id }}/reviews#new">{{ icon('play') }} Run first review</a></div>
     {% else %}
-    <div class="empty"><h3>Reviews are off</h3><p>Turn on the reasoning layer in Settings to check this forecast against external factors.</p></div>
+    <div class="empty"><h3>Reviews are off</h3><p>{% if is_admin %}Turn on the reasoning layer in Settings to check this forecast against external factors.{% else %}Ask your ERP provider to turn on reviews of external factors for this company.{% endif %}</p></div>
     {% endif %}
   </section>
 </div>
@@ -142,19 +142,19 @@
     {% if v.attention %}
     <ul class="alerts">
       {% for item in v.attention %}
-      <li><span class="dot {{ item.level }}" aria-hidden="true"></span><span class="what">{{ item.text }}</span>{% if item.link %}<a class="go" href="{{ item.link }}">Open →</a>{% endif %}</li>
+      <li><span class="dot {{ item.level }}" aria-hidden="true"></span><span class="what">{{ item.text }}</span>{% if item.link and (is_admin or '/settings' not in item.link) %}<a class="go" href="{{ item.link }}">Open →</a>{% endif %}</li>
       {% endfor %}
     </ul>
     {% else %}<p class="muted">Nothing. Forecast and review are up to date.</p>{% endif %}
   </section>
   <section class="card">
-    <div class="card-head"><h2>About this client</h2><a class="more" href="/c/{{ head.client_id }}/settings">Settings {{ icon('arrow') }}</a></div>
+    <div class="card-head"><h2>About this client</h2>{% if is_admin %}<a class="more" href="/c/{{ head.client_id }}/settings">Settings {{ icon('arrow') }}</a>{% endif %}</div>
     <dl class="facts">
       <dt>Client id</dt><dd><code>{{ head.client_id }}</code></dd>
       {% if f %}<dt>Forecast</dt><dd>Run {{ f.run_id }} · {{ f.series }} series · {{ f.months[0]|month }} – {{ f.months[-1]|month }}</dd>
       <dt>Models</dt><dd>{% for name, count in f.models.items() %}{{ name }} ({{ count }}){{ ', ' if not loop.last }}{% endfor %}</dd>{% endif %}
       {% if head.enabled %}<dt>Company profile</dt><dd>{{ head.profile_status }} · {{ head.families }} families · {{ head.drivers }} drivers</dd>
-      <dt>AI model</dt><dd>{{ head.provider }} · {{ head.model }}</dd>{% endif %}
+      {% if is_admin %}<dt>AI model</dt><dd>{{ head.provider }} · {{ head.model }}</dd>{% endif %}{% endif %}
     </dl>
   </section>
 </div>

@@ -42,7 +42,7 @@
         {% elif head.ready %}<span class="pill warn" title="{{ head.driver_problems|join('; ') }}">{{ head.driver_problems|length }} driver{{ '' if head.driver_problems|length == 1 else 's' }} need setup</span>
         {% else %}<span class="pill warn">Setup needed</span>{% endif %}
         <span class="pill plain">{{ head.granularity|title }} forecasts</span>
-        {% if head.enabled %}<span class="pill plain">{{ head.provider }} · {{ head.model }}</span>{% endif %}
+        {% if head.enabled and is_admin %}<span class="pill plain">{{ head.provider }} · {{ head.model }}</span>{% endif %}
         {% if head.profile_status in ('draft', 'confirmed') %}<span class="pill plain">Profile {{ head.profile_status }}</span>{% endif %}
       </div>
     </div>
@@ -56,6 +56,6 @@
   <a href="/c/{{ head.client_id }}/reviews" {% if tab == 'reviews' %}aria-current="page"{% endif %}>{{ icon('reviews') }} External factors{% if open_count %} <span class="badge">{{ open_count }}</span>{% endif %}</a>
   <a href="/c/{{ head.client_id }}/profile" {% if tab == 'profile' %}aria-current="page"{% endif %}>{{ icon('profile') }} Company profile</a>
   {% endif %}
-  <a href="/c/{{ head.client_id }}/settings" {% if tab == 'settings' %}aria-current="page"{% endif %}>{{ icon('settings') }} Settings</a>
+  {% if is_admin %}<a href="/c/{{ head.client_id }}/settings" {% if tab == 'settings' %}aria-current="page"{% endif %}>{{ icon('settings') }} Settings</a>{% endif %}
 </nav>
 {%- endmacro %}

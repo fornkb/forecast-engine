@@ -21,9 +21,10 @@ def run_engine_command(command: str, client_id: str, **options) -> str:
     from engine import cli  # imported lazily: it loads the forecasting libraries
     from engine.utils.console import console
 
-    function = {"forecast": cli.forecast, "backtest": cli.backtest}[command]
+    function = {"ingest": cli.ingest, "forecast": cli.forecast, "backtest": cli.backtest}[command]
     defaults = {
-        "forecast": {"horizon": 3, "model": None, "export": None},
+        "ingest": {"file": None},
+        "forecast": {"horizon": 3, "model": None, "export": None, "cutoff": None},
         "backtest": {"horizon": None, "origins": None, "max_history": None},
     }[command]
     failed = 0

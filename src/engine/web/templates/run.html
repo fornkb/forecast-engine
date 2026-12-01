@@ -269,5 +269,5 @@
   </ul>
 </details>
 
-<p class="muted small">{{ run.reason_id }} · {{ run.provider }} {{ run.model or '' }} · {{ used.calls }} AI call{{ '' if used.calls == 1 else 's' }}{% if used.cost is not none %}, about {{ used.cost|money }}{% endif %} · prompt {{ run.prompt_version }} · created {{ run.created_at|when }} UTC{% if run.unassigned_series %} · {{ run.unassigned_series }} SKUs match no family{% endif %}</p>
+<p class="muted small">{{ run.reason_id }}{% if is_admin %} · {{ run.provider }} {{ run.model or '' }} · {{ used.calls }} AI call{{ '' if used.calls == 1 else 's' }}{% if used.cost is not none %}, about {{ used.cost|money }}{% endif %} · prompt {{ run.prompt_version }}{% endif %} · created {{ run.created_at|when }} UTC{% if run.unassigned_series %} · {{ run.unassigned_series }} SKUs match no family{% endif %}</p>
 {% endblock %}

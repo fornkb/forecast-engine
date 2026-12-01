@@ -35,7 +35,7 @@
       <div class="form-foot">
         <label class="check"><input type="checkbox" name="confirm" value="true"> Mark the result confirmed</label>
         <div class="actions">
-          <select name="llm_mode" style="width:auto" aria-label="AI answers">{% for mode in MODES %}<option value="{{ mode }}">{{ mode|capitalize }}</option>{% endfor %}</select>
+          {% if is_admin %}<select name="llm_mode" style="width:auto" aria-label="AI answers">{% for mode in MODES %}<option value="{{ mode }}">{{ mode|capitalize }}</option>{% endfor %}</select>{% endif %}
           <button>Apply answers</button>
         </div>
       </div>
@@ -101,11 +101,11 @@
   <summary><h2>Draft a profile with AI</h2></summary>
   <p class="small muted">One AI call reads the ERP product list and sales summary{% if not has_erp %} (no ERP data loaded yet){% endif %}, plus your description, and proposes families and drivers. Unknown templates and item groups are dropped, not trusted.</p>
   <form method="post" action="/c/{{ client_id }}/onboard" class="form" data-busy>
-    <label class="field">About the company <textarea name="about" rows="5" placeholder="What you make, for whom, where you sell, key raw materials, seasons that matter…"></textarea></label>
+    <label class="field">About the company <textarea name="about" rows="5" placeholder="What you make, for whom, where you sell, key raw materials, seasons that matter…">{{ about_default or "" }}</textarea></label>
     <div class="form-foot">
       {% if profile or load_error %}<label class="check"><input type="checkbox" name="replace" value="true"> Replace the current profile</label>{% else %}<span></span>{% endif %}
       <div class="actions">
-        <select name="llm_mode" style="width:auto" aria-label="AI answers">{% for mode in MODES %}<option value="{{ mode }}">{{ mode|capitalize }}</option>{% endfor %}</select>
+        {% if is_admin %}<select name="llm_mode" style="width:auto" aria-label="AI answers">{% for mode in MODES %}<option value="{{ mode }}">{{ mode|capitalize }}</option>{% endfor %}</select>{% endif %}
         <button>Draft profile</button>
       </div>
     </div>

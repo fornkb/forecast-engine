@@ -16,7 +16,16 @@ from engine.reason.llm.cost import estimate_tokens
 from engine.reason.profile import ResolvedDriver
 from engine.reason.schemas import Article, CompanyProfile, Finding, Reference, Signal
 
-PROMPT_VERSION = "reason-v4/1"
+PROMPT_VERSION = "reason-v4/3"
+
+# Said to both model calls when a past-dated review uses the weather that actually happened in
+# place of a seasonal outlook (sources.weather.past_outlook: observed).
+PERFECT_OUTLOOK_NOTE = (
+    "PERFECT-OUTLOOK TEST: this review is dated in the past. Every weather outlook in it is the "
+    "weather that actually happened, standing in for a perfect seasonal outlook issued on the "
+    "review date. Treat it exactly as that outlook. Everything else (news, sales history) is "
+    "only what was known on the review date."
+)
 
 SYSTEM = """You are a demand-planning analyst. Answer one question for this company:
 what changed that could affect its forecast, and what evidence do we have?
@@ -63,9 +72,11 @@ Rules:
    Some M lines measure how this company's sales reacted in past months to an outside number
    running above or below its normal, and apply that to the months ahead ("about -4.4%"). Report
    each month with a clear reaction as its own finding, in the direction and close to the size
-   the line gives. A weak reaction supports a direction, not a size (judgment); "no measurable
-   reaction" supports neither. An article marked (headline only) has no text: a headline can
-   show that something happened, rarely how much it moves sales.
+   the line gives (sizes are already reduced for noise). A weak reaction may be chance: it
+   supports a direction, not a size (judgment); "no measurable reaction" supports neither. A
+   line "measured once together with" another driver is that driver's measure, not a second
+   one. An article marked (headline only) has no text: a headline can show that something
+   happened, rarely how much it moves sales.
 10. citations: only ids shown in the packet (A..., S..., M..., P...). Cite at least one per item.
    For a new factor, `quote` must be copied exactly from a cited item.
 11. reasoning: at most 60 words in plain language for a business manager: cause -> effect -> why
@@ -109,10 +120,11 @@ def _num(value: float | None) -> str:
     return "?" if value is None else f"{value:,.0f}"
 
 
-def header(profile: CompanyProfile, view: ForecastView, as_of: str) -> str:
+def header(profile: CompanyProfile, view: ForecastView, as_of: str, note: str = "") -> str:
     company = profile.company
     regions = ", ".join(f"{r.id} {r.name} ({r.country})" for r in company.regions) or "-"
     lines = [
+        *([note, ""] if note else []),
         f"REVIEW DATE {as_of}. Forecast run {view.run_id}, sales history to "
         f"{view.cutoff_period:%Y-%m}. Forecast months: "
         + ", ".join(m.strftime("%Y-%m") for m in view.months),

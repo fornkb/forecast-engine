@@ -150,7 +150,7 @@ def fetch(driver, ctx) -> list[Signal]:
 
     label = {
         "seasonal": "outlook",
-        "observed": "observed weather (best-case test)",
+        "observed": "outlook (perfect-outlook test)",
         "none": "outlook",
     }[outlook_kind]
     months, parts = [], []
@@ -200,7 +200,10 @@ def fetch(driver, ctx) -> list[Signal]:
     ]
     source_name = {
         "seasonal": "seasonal outlook (ECMWF SEAS5 mean, regional, not bias-corrected",
-        "observed": "OBSERVED weather used as if forecast (best-case test, not a real outlook",
+        "observed": (
+            "outlook for a perfect-outlook test (the weather that actually happened, standing in "
+            "for the seasonal outlook issued on the review date"
+        ),
         "none": "no outlook for a past review date (no saved seasonal forecast",
     }[outlook_kind]
     return [

@@ -1,5 +1,9 @@
 {% extends "base.html" %}
 {% block content %}
+{% if not is_admin %}
+<div class="page-head"><div><h1>Estimate</h1><p class="lead">This page is only available to your ERP provider.</p></div>
+  <div class="actions"><a class="btn secondary" href="/c/{{ client_id }}/reviews#new">Back to the review form</a></div></div>
+{% else %}
 {% set e = run.estimate %}
 <div class="page-head">
   <div>
@@ -19,4 +23,5 @@
   <div class="card-head"><h2>What each driver found</h2></div>
   <div class="table-wrap" style="margin-top:12px">{% include "_drivers.html" %}</div>
 </section>
+{% endif %}
 {% endblock %}

@@ -1,0 +1,26 @@
+# Web app logins. Passwords are salted PBKDF2 hashes, never plain text.
+# role admin = the ERP provider's team; role client = one company's own pages.
+users:
+- username: admin
+  role: admin
+  password: pbkdf2_sha256$200000$8411da2e847a93c4e32162c8e92ba970$a6da3a1a259d919a9c0b14da8881b606cc31255d29cf2605f11964fe71df478f
+- username: haveli_admin
+  role: client
+  password: pbkdf2_sha256$200000$040bf0a070343429977fb9271b1c8a9d$027fec023fb354a6bda357611d695b8766dc3630fb4b839118901bcf903f0ec2
+  client_id: demo_haveliharvest
+- username: aquapure_admin
+  role: client
+  password: pbkdf2_sha256$200000$5e223b078f32e57837188c5e162c1822$26d468bf73c38fc57cabbc9372c98da78a17fa78e22f447c370bfed24a67e078
+  client_id: demo_aquapure
+- username: teknic_admin
+  role: client
+  password: pbkdf2_sha256$200000$ba8f048539d0ecaa5eade760dcf3f24e$76c9b0a16fa631ba7e4c0312fdc08a4b3be009e0a6726d8e7435896c86a3e2aa
+  client_id: teknic_mumbai
+- username: teknic_pg_admin
+  role: client
+  password: pbkdf2_sha256$200000$713db219e0286040b2a3bdc68b9a42cd$6abccd89bfe75673b23923b21b28a9ad9d3165f7d63dfb6ba04fe1d7e0c2fbc2
+  client_id: teknic_mumbai_pg
+- username: m5_admin
+  role: client
+  password: pbkdf2_sha256$200000$2340c7e1d2e1b18605c994890b0f0a00$5e5746bb8d8ccfd4955d24ef44489c2531aae302266c646a66010a6d31fd6de6
+  client_id: m5_walmart

@@ -2,15 +2,6 @@
 (function () {
   "use strict";
 
-  // Planner name for the audit trail, kept in a cookie the server reads.
-  const who = document.getElementById("planner");
-  if (who) {
-    who.addEventListener("change", () => {
-      const value = who.value.trim().slice(0, 60);
-      document.cookie = "planner=" + encodeURIComponent(value) + "; path=/; max-age=31536000; SameSite=Strict";
-    });
-  }
-
   // Mobile client switcher: go as soon as a client is picked (the Go button is the fallback).
   document.querySelectorAll("select[data-autosubmit]").forEach((select) => {
     const button = select.form && select.form.querySelector("button");

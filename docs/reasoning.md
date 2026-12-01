@@ -81,15 +81,39 @@ them; onboarding does not propose them:
 **Measured reaction to outside numbers (automatic).** For every driver with a weather source,
 and every `indicator` driver, Python fits each listed family's log sales on trend, one dummy
 per calendar month and the outside number's surprise (its value minus its normal), using every
-past month. The reaction is estimated in a five-month window around each forecast month, so a
-winter effect is not diluted by summer. Both directions count. The review sees one M line per
-family, for example: "2027-01: outlook +2.0 °C vs normal, reaction −2.0% per +1 °C (±0.8, 15 past
-months in Nov–Mar, clear) → about −3.9% (−5.4% to −2.3%)". A reaction counts as **clear** at
-two standard errors, **weak** at 1.5 (direction only), otherwise none. Only listed families are
-fitted: three years of sales can show false weather effects when another event (a duty change)
-happened in the same months, so list only families the mechanism plausibly reaches. A driver's
-optional `months` param (calendar month numbers, e.g. `11,12,1,2` for winter) limits the
-reaction to the months its mechanism is about; outside them nothing is fitted or applied.
+past month. Both directions count. The review sees one M line per family, for example:
+"2027-01: outlook +2.0 °C vs normal, reaction −2.0% per +1 °C (±0.8, 15 past months in Nov–Feb,
+clear) → about −3.4% (−4.9% to −1.9%)".
+
+Two driver params say what the mechanism is about, so it is tested once and not in every
+possible way:
+
+- `measure` (weather drivers): the weather the mechanism names, `temperature`, `rain`,
+  `temperature,rain`, or `none` for a mechanism that works through supply or cost rather than
+  through how much customers buy. Unset means both. `heatwave` defaults to temperature and
+  `monsoon` to rain.
+- `months` (calendar month numbers, e.g. `11,12,1,2` for winter): the reaction is fitted once
+  over those months and applied only there. Without it, each forecast month gets its own fit in
+  a five-month window around it (more tests, so a higher bar).
+
+Three guards keep chance from passing as an effect:
+
+1. **Copies are one test.** Drivers that repeat one check in several regions (same family,
+   weather and months) are measured once, against the average of their regions' weather. The
+   first copy carries the M line; the others say "measured once together with" it.
+2. **The bar rises with the number of tests.** Every reaction tested on a family in one review
+   counts. A reaction is **clear** when the chance that the strongest of that many tests looks
+   this strong with nothing behind it is under 5% (Bonferroni, on the t distribution, so short
+   histories need more), **weak** under 15% (direction only, "may be chance"), otherwise none.
+   With one test this is about two standard errors; with ten, about three. The M line says how
+   many were tested.
+3. **Sizes are pulled toward zero by their noise.** The implied change uses the reaction times
+   1 − 1/t² (one standard error from zero keeps nothing, two keep 75%, four keep 94%), so a
+   borderline reaction cannot set a large change.
+
+Only listed families are fitted: three years of sales can show false effects when another event
+(a duty change) happened in the same months, so list only families the mechanism plausibly
+reaches.
 
 **The open news scan.** Each review also runs 2–4 broad searches from the profile's `scan` topics
 (or one per family when none are set). The results go to the model as OTHER NEWS. If an item
@@ -323,6 +347,30 @@ engine web                             # --port 8080, --no-open
 
 Without a terminal: double-click **`web.bat`** in the project folder (or run `python web.py`).
 
+**Sign-in and client pages.** Everyone signs in. Logins live in `config/users.yaml`, with
+passwords stored only as salted hashes. Two kinds of login:
+
+- **admin**, the ERP provider's team: the portfolio, every client, **Add client**, AI settings
+  and AI cost.
+- **client**, one company (for example `haveli_admin` for Haveli Harvest): only that company's
+  pages, in the same design. It can refresh its forecast, run AI reviews, accept, dismiss or
+  edit findings, edit its company profile and download. It never sees other companies, AI
+  settings, AI cost, cost estimates, demo scenarios or replay modes, and the server enforces
+  this, not only the menus.
+
+The demo logins are `admin`, `haveli_admin`, `aquapure_admin`, `teknic_admin`,
+`teknic_pg_admin` and `m5_admin`, all with the password `admin123`. Change them before anyone
+else can reach the app. Without a users file, one `admin` / `admin123` login is created. The
+audit trail (who accepted or edited a finding) records the signed-in login.
+
+**Add client** (admin): company name, currency, a sales CSV (`customer`, `item_code`,
+`item_group`, `period`, `quantity`, optional `description` and `uom`; at least 12 months), an
+optional description for the AI, and the client's login. The file is checked before anything is
+written. The app then writes `config/clients/<id>.yaml`, keeps the file as
+`data/processed/<id>/sales.csv`, adds the login, and runs `engine ingest` and
+`engine forecast` as a background job. The company's AI profile is then drafted from its
+Profile tab.
+
 **Preview mode, no API key needed:** double-click **`web_preview.bat`** (or `engine web --preview`).
 A script writes sample answers in place of the AI, so every page, check, band, decision and
 download can be tried. It works on a fresh copy of each store under
@@ -378,8 +426,10 @@ never written.
   from a headline, and the model is told when an item is headline only. Brave gives snippets,
   and `read_articles` can read publisher pages (not Google News links).
 - **Measured reactions need history.** At least 24 months of sales and six past surprises in
-  the window; with three years, estimates are rough (the ± is shown) and another event in the
-  same months can look like a weather effect. Only families a driver lists are fitted.
+  the window. With two or three winters a real effect usually stays "weak" (direction only):
+  the Haveli demo's true −3.5% per °C winter effect on mustard measures about −2% per °C at
+  t 2.5 over three winters, because the 2024-25 import-duty change moved buying in the same
+  months. Five or more years of history make a clear measure likely.
 - **GDELT limits each network to about one request every 5 seconds.** The engine spaces
   requests 6 seconds apart, retries twice, and then pauses news for 10 minutes with a clear
   gap on each driver. Some networks are refused even at that pace. Then set

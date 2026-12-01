@@ -19,7 +19,7 @@ from uuid import uuid4
 from engine.reason.llm import LLMError
 from engine.reason.schemas import ReasoningError
 
-JobKind = Literal["review", "estimate", "onboard", "answers", "forecast", "backtest"]
+JobKind = Literal["review", "estimate", "onboard", "answers", "forecast", "backtest", "setup"]
 LABEL = {
     "review": "Reviewing the forecast",
     "estimate": "Estimating cost",
@@ -27,6 +27,7 @@ LABEL = {
     "answers": "Applying your answers",
     "forecast": "Refreshing the forecast",
     "backtest": "Running the backtest",
+    "setup": "Loading the sales history and making the first forecast",
 }
 
 

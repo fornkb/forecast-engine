@@ -5,6 +5,7 @@ description: Rainfall outlook for a region plus rainy-season news. Kept for exis
 connectors: [weather, news]
 news_query: 'monsoon forecast {region_name}'
 required_params: [region]
+default_params: {measure: rain}
 mechanism_hint: >-
   An unusual rainy season can change activity and consumption; the normal seasonal
   pattern is already in the forecast.

@@ -43,13 +43,13 @@ def _world(per_degree: float = -0.035, months: int = 48, noise: float = 0.01, se
 def test_fit_recovers_a_known_reaction_and_its_direction():
     sales, surprise = _world()
     fit = fit_reaction(sales, surprise, window(1))
-    assert fit is not None and fit.verdict == "clear"
+    assert fit is not None and fit.verdict() == "clear"
     # Window Nov-Mar includes March (no effect), so the estimate is a little diluted.
     assert -3.8 < fit.pct_per_unit < -2.0
     # A colder month (negative surprise) raises sales; a warmer one lowers them.
     assert implied(fit, -2.0)[0] > 0 > implied(fit, 2.0)[0]
     summer = fit_reaction(sales, surprise, window(7))
-    assert summer is not None and summer.verdict == "none"
+    assert summer is not None and summer.verdict() == "none"
 
 
 def test_too_little_history_gives_no_fit():
@@ -159,7 +159,7 @@ def test_past_review_never_reads_a_live_outlook():
     calls.clear()
     observed = SourcesConfig.model_validate({"weather": {"past_outlook": "observed"}})
     (signal,) = weather.fetch(driver, Context(sources=observed, **base))
-    assert signal.data["outlook_kind"] == "observed" and "best-case test" in signal.summary
+    assert signal.data["outlook_kind"] == "observed" and "perfect-outlook test" in signal.summary
     assert all(m["coverage"] == "complete" for m in signal.data["months"])
 
 
@@ -243,3 +243,73 @@ def test_drivers_of_one_region_share_one_weather_download():
         item = Driver(id=name, template="seasonal_weather", params={"region": "r1"})
         weather.fetch(resolve(profile, load_catalog(), item), ctx)
     assert len(asked) == 2  # one archive and one outlook download for three drivers
+
+
+def test_the_bar_for_clear_rises_with_the_number_of_reactions_tested():
+    from engine.reason.sensitivity import Fit
+
+    fit = Fit(pct_per_unit=-2.4, se=1.0, points=40, dof=60)  # t = 2.4
+    assert fit.verdict(1) == "clear"
+    assert fit.verdict(10) != "clear"  # one of ten tests looking this strong is no surprise
+    assert Fit(pct_per_unit=-6.0, se=1.0, points=40, dof=60).verdict(10) == "clear"
+    # The same t with fewer months behind it is weaker evidence.
+    assert Fit(pct_per_unit=-2.2, se=1.0, points=40, dof=60).verdict(1) == "clear"
+    assert Fit(pct_per_unit=-2.2, se=1.0, points=8, dof=8).verdict(1) != "clear"
+
+
+def test_noisy_reactions_are_pulled_toward_zero():
+    from engine.reason.sensitivity import Fit
+
+    noisy = Fit(pct_per_unit=-4.0, se=2.0, points=20, dof=40)  # t = 2: keeps 75%
+    precise = Fit(pct_per_unit=-4.0, se=0.5, points=20, dof=40)  # t = 8: keeps 98%
+    assert noisy.kept == pytest.approx(0.75)
+    assert implied(noisy, 1.0)[0] == pytest.approx(-3.0)
+    assert implied(precise, 1.0)[0] == pytest.approx(-3.9)
+    low, high = implied(noisy, 1.0)[1:]
+    assert low < -3.0 < high <= 0
+
+
+def test_one_season_is_one_test_and_copies_in_several_places_are_measured_once():
+    from engine.reason.sensitivity import finish, plan
+
+    sales, surprise = _world()
+    forecast = [date(2027, 12, 1), date(2028, 1, 1), date(2028, 2, 1)]
+    outlook = dict.fromkeys(forecast, 1.5)
+
+    def variable(place, shift=0.0):
+        history = {m: v + shift for m, v in surprise.items()}
+        return Variable("temp", "temperature", "°C", place, history, outlook, poolable=True)
+
+    reactions = [
+        *plan("north", ["fam"], variable("North weather"), forecast, "x", season=WINTER),
+        *plan("east", ["fam"], variable("East weather", 0.1), forecast, "x", season=WINTER),
+    ]
+    first, copy = finish(reactions, {"fam": sales})
+    assert first.driver_id == "north" and copy.driver_id == "east"
+    assert first.data["tests"] == 1  # one season, two places averaged: one test
+    assert "North weather, East weather, averaged" in first.summary
+    assert first.data["months"] == ["2027-12", "2028-01", "2028-02"]
+    assert copy.data["pooled_with"] == "north" and not copy.data["by_month"]
+    assert "Nov–Feb" in first.summary
+
+
+def test_measure_param_names_the_weather_a_mechanism_is_about():
+    from engine.reason.signals import driver_weather
+
+    profile = CompanyProfile.model_validate(PROFILE)
+
+    def with_measure(value):
+        params = {"region": "r1"} if value is None else {"region": "r1", "measure": value}
+        item = Driver(id="w", template="seasonal_weather", params=params)
+        return resolve(profile, load_catalog(), item)
+
+    assert driver_weather(with_measure(None)) == (["temp", "rain"], False)
+    assert driver_weather(with_measure("temperature")) == (["temp"], True)
+    assert driver_weather(with_measure("rain, temperature")) == (["rain", "temp"], True)
+    assert driver_weather(with_measure("none")) == ([], True)
+    assert driver_weather(with_measure(False)) == ([], True)  # YAML `measure: no`
+    # A legacy template can carry its own default.
+    heat = resolve(
+        profile, load_catalog(), Driver(id="h", template="heatwave", params={"region": "r1"})
+    )
+    assert driver_weather(heat) == (["temp"], True)

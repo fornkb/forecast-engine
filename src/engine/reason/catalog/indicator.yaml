@@ -8,6 +8,7 @@ description: >-
   months ahead.
 connectors: [indicator]
 required_params: [file]
+optional_params: [months, step]
 mechanism_hint: >-
   When this number runs above or below its usual trend and season, sales may move with it,
   in either direction. The M line says how strongly sales reacted in the past.

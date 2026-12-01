@@ -8,6 +8,7 @@
     <h1>Portfolio</h1>
     <p class="lead">Every client company on {{ PRODUCT }}: what changed in their demand outlook and what needs a decision.</p>
   </div>
+  {% if is_admin %}<div class="actions"><a class="btn" href="/clients/new">{{ icon('plus') }} Add client</a></div>{% endif %}
 </div>
 
 <div class="kpis">

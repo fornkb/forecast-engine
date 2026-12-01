@@ -30,8 +30,8 @@ def serve(
         raise SystemExit(1) from exc
     if host not in LOCAL:
         console.print(
-            "[yellow]Warning:[/yellow] the web app has no login. Anyone who can reach "
-            f"{host}:{port} can run paid AI reviews and edit profiles."
+            "[yellow]Warning:[/yellow] sign-in uses config/users.yaml. Change the demo "
+            f"passwords (admin123) before anyone else can reach {host}:{port}."
         )
     url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '::') else host}:{port}"
     if preview:

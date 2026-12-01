@@ -25,6 +25,14 @@ from engine.web.services import Workspace  # noqa: E402
 PACK = "data/demo/scenarios/pack.json"
 
 
+def signed_in(app) -> TestClient:
+    """A browser signed in as the default admin login."""
+    http = TestClient(app)
+    reply = http.post("/login", data={"username": "admin", "password": "admin123"})
+    assert reply.status_code == 200 and http.cookies.get("session")
+    return http
+
+
 class DraftModel(FakeModel):
     def generate(self, *, system, prompt, schema, model, max_output_tokens, effort=None, name=""):
         if schema is not ProfileDraftOut:
@@ -97,7 +105,7 @@ def web(tmp_path):
         JobRunner(inline=True),
         llm_factory=lambda _client: model,
     )
-    return TestClient(app), store, model
+    return signed_in(app), store, model
 
 
 def _review(http, **form):
@@ -150,7 +158,6 @@ def test_review_then_decisions_and_downloads(web):
     base = f"/c/testwater/runs/{run.reason_id}"
     target = next(f for f in run.findings if f.driver_id == "el_nino")
 
-    http.cookies.set("planner", "Asha")
     done = http.post(f"{base}/findings/{target.finding_id}", data={"action": "dismiss"})
     assert "dismissed" in done.text and "no AI call" in done.text
     saved = {f.finding_id: f for f in records.load_run(store, run.reason_id).findings}
@@ -162,7 +169,7 @@ def test_review_then_decisions_and_downloads(web):
     edited = http.post(
         f"{base}/findings/{target.finding_id}", data={"action": "edit", "low": "1", "high": "2"}
     )
-    assert "Edited by Asha" in edited.text
+    assert "Edited by admin" in edited.text
     assert len(records.call_ledger(store)) == 1  # decisions never call the model
 
     csv = http.get(f"{base}/download/csv")
@@ -266,7 +273,7 @@ def test_preview_mode_uses_sample_answers_and_keeps_profiles_read_only(tmp_path)
     scenarios = tmp_path / "data" / "demo" / "scenarios"
     scenarios.mkdir(parents=True)
     shutil.copy(write_pack(tmp_path), scenarios / "pack.json")
-    http = TestClient(
+    http = signed_in(
         create_app(
             PreviewWorkspace(config_dir=config, store_root=tmp_path / "stores"),
             JobRunner(inline=True),
@@ -300,7 +307,7 @@ def test_forecast_refresh_runs_the_engine_command_as_a_job(tmp_path):
         return "ok"
 
     workspace = Workspace(config_dir=config, store_root=tmp_path / "stores")
-    http = TestClient(create_app(workspace, JobRunner(inline=True), pipeline=fake_pipeline))
+    http = signed_in(create_app(workspace, JobRunner(inline=True), pipeline=fake_pipeline))
     page = http.post("/c/testwater/forecast/refresh", data={"horizon": "6"})
     assert "Forecast refreshed" in page.text and calls == [
         ("forecast", "testwater", {"horizon": 6})
@@ -312,7 +319,7 @@ def test_forecast_refresh_runs_the_engine_command_as_a_job(tmp_path):
     )
 
     # A custom workspace without an injected pipeline never runs the real engine commands.
-    plain = TestClient(create_app(workspace, JobRunner(inline=True)))
+    plain = signed_in(create_app(workspace, JobRunner(inline=True)))
     assert "preview mode" in plain.post("/c/testwater/forecast/refresh", data={"horizon": "6"}).text
 
 
@@ -342,7 +349,6 @@ def test_new_factor_can_join_the_watch_list(web, tmp_path):
     run = records.latest_run(store)
     new = next(f for f in run.findings if f.new_factor)
 
-    http.cookies.set("planner", "Asha")
     done = http.post(f"/c/testwater/runs/{run.reason_id}/findings/{new.finding_id}/watch")
     assert "Added" in done.text and "watch list" in done.text
     profile = yaml.safe_load((tmp_path / "config" / "profiles" / "testwater.yaml").read_text())
@@ -350,7 +356,7 @@ def test_new_factor_can_join_the_watch_list(web, tmp_path):
     assert added["template"] == "topic_news" and added["params"] == {"topic": "port strike"}
     assert added["families"] == ["jars"]
     saved = {f.finding_id: f for f in records.load_run(store, run.reason_id).findings}
-    assert "accepted_by_Asha" in saved[new.finding_id].flags
+    assert "accepted_by_admin" in saved[new.finding_id].flags
     again = http.post(f"/c/testwater/runs/{run.reason_id}/findings/{new.finding_id}/watch")
     assert "already watched" in again.text
 
@@ -378,7 +384,7 @@ def test_job_finishing_during_render_never_shows_a_false_failure(tmp_path):
         yaml.safe_dump(client.model_dump(mode="json", exclude_none=True)), encoding="utf-8"
     )
     runner = JobRunner(inline=True)
-    http = TestClient(
+    http = signed_in(
         create_app(Workspace(config_dir=config, store_root=tmp_path / "stores"), runner)
     )
     runner.jobs["flip000001"] = _FinishesWhileRendering("testwater")
@@ -408,14 +414,13 @@ def test_review_page_groups_findings_by_cause(web):
     ids = [f.finding_id for f in run.findings if f.driver_id == "el_nino"]
     assert len(ids) == 2 and all(f'id="{fid}"' in page.text for fid in ids)
 
-    http.cookies.set("planner", "Asha")
     base = f"/c/testwater/runs/{run.reason_id}"
     done = http.post(
         f"{base}/causes", data={"action": "accept", "finding": ids, "anchor": "cause-el-nino"}
     )
     assert "2 findings accepted" in done.text
     saved = records.load_run(store, run.reason_id)
-    assert all("accepted_by_Asha" in f.flags for f in saved.findings if f.finding_id in ids)
+    assert all("accepted_by_admin" in f.flags for f in saved.findings if f.finding_id in ids)
     bad = http.post(f"{base}/causes", data={"action": "accept", "finding": ["F99"]})
     assert "not a finding" in bad.text
     unchanged = records.load_run(store, run.reason_id)
@@ -453,7 +458,7 @@ def test_review_page_shows_the_ai_adjusted_forecast_next_to_the_model(tmp_path):
         JobRunner(inline=True),
         llm_factory=lambda _client: model,
     )
-    http = TestClient(app)
+    http = signed_in(app)
     page = _review(http)
     assert [name for name, _ in model.prompts] == ["reason", "adjust"]
     assert "Adjusted forecast: what the AI changed and why" in page.text

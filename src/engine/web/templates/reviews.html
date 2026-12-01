@@ -11,7 +11,7 @@
   <section class="card" id="new">
     <div class="card-head"><div><h2>New review</h2><div class="sub">Check the latest forecast against weather, commodities, festivals, policy and news</div></div></div>
     {% if not s.ready %}
-    <div class="note warn">{{ icon('alert') }}<span>Finish the setup first: {% if not s.forecast %}save a forecast{% elif s.profile_status not in ('draft', 'confirmed') %}add a company profile{% else %}see Settings{% endif %}. <a href="/c/{{ s.client_id }}/settings">Open settings</a></span></div>
+    <div class="note warn">{{ icon('alert') }}<span>Finish the setup first: {% if not s.forecast %}save a forecast{% elif s.profile_status not in ('draft', 'confirmed') %}add a company profile{% else %}see Settings{% endif %}. {% if is_admin %}<a href="/c/{{ s.client_id }}/settings">Open settings</a>{% else %}Ask your ERP provider to finish the setup.{% endif %}</span></div>
     {% else %}
     {% if s.driver_problems %}<div class="note warn">{{ icon('alert') }}<span>{{ s.driver_problems|length }} driver{{ '' if s.driver_problems|length == 1 else 's' }} cannot be checked until fixed, so a review will be incomplete: {{ s.driver_problems|map('truncate', 90)|join('; ') }}. <a href="/c/{{ s.client_id }}/profile">Fix on Company profile</a></span></div>{% endif %}
     <form method="post" action="/c/{{ s.client_id }}/review" class="form" data-busy>
@@ -24,6 +24,7 @@
           {% endfor %}
         </div>
       </fieldset>
+      {% if is_admin %}
       <div class="form-row">
         <label class="field">Signals
           <select name="scenario">
@@ -40,11 +41,12 @@
         </label>
         <label class="field">Review date <input type="date" name="as_of"></label>
       </div>
+      {% endif %}
       <label class="check"><input type="checkbox" name="full" value="true"> Reassess every driver, even those with nothing new since the last review</label>
       <div class="form-foot">
-        <span class="small muted">{% if s.provider != 'replay' and not s.key_set %}{{ icon('alert') }} {{ s.key_env }} is not set: use Replay or a scenario with recorded answers.{% else %}Leave the date empty for today (or the scenario's own date).{% endif %}</span>
+        <span class="small muted">{% if not is_admin %}Reviews the latest forecast against today's news, weather and market signals.{% elif s.provider != 'replay' and not s.key_set %}{{ icon('alert') }} {{ s.key_env }} is not set: use Replay or a scenario with recorded answers.{% else %}Leave the date empty for today (or the scenario's own date).{% endif %}</span>
         <div class="actions">
-          <button name="action" value="estimate" class="secondary">{{ icon('estimate') }} Estimate cost</button>
+          {% if is_admin %}<button name="action" value="estimate" class="secondary">{{ icon('estimate') }} Estimate cost</button>{% endif %}
           <button name="action" value="run">{{ icon('play') }} Run review</button>
         </div>
       </div>
@@ -57,7 +59,7 @@
     <ol class="steps" style="margin:0">
       <li>Group SKUs into product families</li>
       <li>Collect signals for each driver (free sources)</li>
-      <li>Skip drivers with nothing new: no cost</li>
+      <li>Skip drivers with nothing new</li>
       <li>One AI call reasons over what changed</li>
       <li>Python checks every citation, quote and cap</li>
       <li>A planner accepts, edits or dismisses</li>
@@ -88,7 +90,7 @@
   </table>
   </div>
   {% else %}
-  <div class="empty"><h3>No reviews yet</h3><p>Run the first review above. Estimate first if you like: it shows what each source finds today and makes no AI call.</p></div>
+  <div class="empty"><h3>No reviews yet</h3><p>Run the first review above.{% if is_admin %} Estimate first if you like: it shows what each source finds today and makes no AI call.{% endif %}</p></div>
   {% endif %}
 </section>
 {% endblock %}

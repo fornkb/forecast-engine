@@ -52,7 +52,13 @@ from engine.reason.profile import (
     save_profile,
     scan_driver,
 )
-from engine.reason.reasoner import PROMPT_VERSION, build_packets, header, system_prompt
+from engine.reason.reasoner import (
+    PERFECT_OUTLOOK_NOTE,
+    PROMPT_VERSION,
+    build_packets,
+    header,
+    system_prompt,
+)
 from engine.reason.schemas import (
     AdjustOut,
     CompanyProfile,
@@ -256,6 +262,7 @@ def _adjust(
     caller: _Caller,
     options: Options,
     as_of: date,
+    note: str = "",
 ) -> _Adjusted:
     """The second model call: checked findings -> adjusted forecast (see adjuster.py)."""
     if not config.adjuster.enabled or options.dry_run:
@@ -286,6 +293,7 @@ def _adjust(
         as_of,
         config.adjuster.history_months,
         config.adjuster.max_customers,
+        note,
     )
     model = config.adjuster.model or config.llm.model
     result, call = caller("adjust", model, adjuster.system_prompt(cap), prompt, AdjustOut)
@@ -479,7 +487,18 @@ def run_review(
         stats["articles_read"] = read
 
     # One packet for all changed drivers (split only if it would exceed the token budget).
-    head = header(profile, view, as_of.isoformat())
+    perfect_outlook = any(
+        signal.kind == "weather" and signal.ok and signal.data.get("outlook_kind") == "observed"
+        for state in states
+        for signal in state.signals
+    )
+    note = PERFECT_OUTLOOK_NOTE if perfect_outlook else ""
+    if perfect_outlook:
+        gaps.append(
+            "perfect-outlook test: the weather outlooks in this review are the weather that "
+            "actually happened, standing in for a seasonal outlook. Not available in real use."
+        )
+    head = header(profile, view, as_of.isoformat(), note)
     blocks = []
     for state in assess:
         driver = by_id[state.driver_id]
@@ -577,7 +596,7 @@ def run_review(
     band_rows, families, stacked = bands(view, findings, config.budget.max_judgment_pct)
     gaps += stacked
     adjust = _adjust(
-        client, config, profile, view, findings, references, previous, caller, options, as_of
+        client, config, profile, view, findings, references, previous, caller, options, as_of, note
     )
     gaps += adjust.notes
     adjusted_rows, adjustments = [], []

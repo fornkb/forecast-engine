@@ -10,12 +10,18 @@
 <body>
 <div class="shell">
   <aside class="side" aria-label="Main navigation">
-    <a class="brand" href="/">
+    <a class="brand" href="{% if user and not is_admin %}/c/{{ user.client_id }}{% else %}/{% endif %}">
       <span class="logo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17l5-5 4 3 7-8"/><path d="M15 7h5v5"/></svg></span>
       <span>{{ PRODUCT }}<small>Demand forecasting console</small></span>
     </a>
+    {% if user and not is_admin %}
+    <nav class="side-nav">
+      <a class="nav" href="/c/{{ user.client_id }}" {% if client_id == user.client_id %}aria-current="page"{% endif %}>{{ icon('profile') }} <span class="name">{{ head.name if head else user.client_id }}</span></a>
+    </nav>
+    {% else %}
     <nav class="side-nav">
       <a class="nav" href="/" {% if section == 'portfolio' %}aria-current="page"{% endif %}>{{ icon('portfolio') }} Portfolio</a>
+      {% if is_admin %}<a class="nav" href="/clients/new" {% if section == 'new_client' %}aria-current="page"{% endif %}>{{ icon('plus') }} Add client</a>{% endif %}
     </nav>
     <form class="side-switch" method="get" action="/switch" aria-label="Switch client">
       <select name="client" aria-label="Client" data-autosubmit>
@@ -32,20 +38,25 @@
       </a>
       {% endfor %}
     </nav>
+    {% endif %}
+    {% if user %}
     <div class="side-foot">
-      <label>Signed in as (for the audit trail)
-        <input id="planner" value="{{ planner }}" placeholder="Your name" maxlength="60" autocomplete="name">
-      </label>
-      <div class="ver">Local console · data stays on this computer</div>
+      <div class="who">Signed in as <b>{{ user.username }}</b></div>
+      <form method="post" action="/logout"><button class="sm secondary" type="submit">Sign out</button></form>
     </div>
+    {% endif %}
   </aside>
 
   <div class="main">
     <header class="topbar">
       <nav class="crumbs" aria-label="Breadcrumb">
         {% block crumbs %}
+        {% if user and not is_admin %}
+        {% if head %}<b>{{ head.name }}</b>{% endif %}
+        {% else %}
         <a href="/">Portfolio</a>
         {% if head %}<span class="sep">/</span><b>{{ head.name }}</b>{% endif %}
+        {% endif %}
         {% endblock %}
       </nav>
       <span class="spacer"></span>
@@ -59,7 +70,6 @@
       {% if err %}<div class="note err" role="alert">{{ icon('alert') }}<span>{{ err }}</span></div>{% endif %}
       {% block content %}{% endblock %}
     </main>
-    <footer class="foot">{{ PRODUCT }} · The AI proposes, Python checks every number and computes the bands · Saved forecasts are never changed by a review</footer>
   </div>
 </div>
 </body>

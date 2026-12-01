@@ -15,7 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import date, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import AwareDatetime, Field
 
@@ -114,6 +114,10 @@ class DriverTemplate(StrictModel):
     news_query: str = ""  # may use {param} placeholders filled from Driver.params
     mechanism_hint: str = ""
     required_params: list[str] = Field(default_factory=list)
+    # Shown to onboarding next to the required ones; a driver may leave them out.
+    optional_params: list[str] = Field(default_factory=list)
+    # Used when a driver does not set them (a driver's own params always win).
+    default_params: dict[str, Any] = Field(default_factory=dict)
 
 
 # --------------------------------------------------------------------------- signals

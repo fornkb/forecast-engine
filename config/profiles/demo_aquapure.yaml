@@ -41,7 +41,7 @@ drivers:
     template: seasonal_weather
     families: ["*"]
     mechanism: Hotter and drier months raise water demand; heavy rain lowers it.
-    params: {region: pune}
+    params: {region: pune, measure: "temperature,rain"}
   - id: heatwave
     template: heatwave
     families: [pet_bottles, flavoured]

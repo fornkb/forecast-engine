@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in · {{ PRODUCT }}</title>
+<link rel="stylesheet" href="{{ url_for('static', path='app.css') }}">
+</head>
+<body class="login-page">
+<main class="login-card">
+  <div class="login-brand">
+    <span class="logo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17l5-5 4 3 7-8"/><path d="M15 7h5v5"/></svg></span>
+    <span>{{ PRODUCT }}<small>Demand forecasting console</small></span>
+  </div>
+  <h1>Sign in</h1>
+  {% if error %}<div class="note err" role="alert">{{ icon('alert') }}<span>{{ error }}</span></div>{% endif %}
+  <form class="form" method="post" action="/login">
+    <input type="hidden" name="next" value="{{ next }}">
+    <label class="field">Username
+      <input name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+    </label>
+    <label class="field">Password
+      <input name="password" type="password" autocomplete="current-password" required>
+    </label>
+    <button type="submit">Sign in</button>
+  </form>
+</main>
+</body>
+</html>

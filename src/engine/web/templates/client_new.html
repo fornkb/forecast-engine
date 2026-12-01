@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Add client · {{ PRODUCT }}{% endblock %}
+{% block crumbs %}<a href="/">Portfolio</a><span class="sep">/</span><b>Add client</b>{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Add client</h1>
+    <p class="lead">Set up a new client company: upload its sales history, create its login and get a first forecast.</p>
+  </div>
+</div>
+
+{% if error %}<div class="note err" role="alert">{{ icon('alert') }}<span>{{ error }}</span></div>{% endif %}
+{% if preview %}<div class="note warn" role="note">{{ icon('info') }}<span>Adding clients is off in preview mode.</span></div>{% endif %}
+
+<section class="card" style="max-width:760px">
+  <div class="card-head"><div><h2>Add a client company</h2></div></div>
+  <form class="form" method="post" action="/clients/new" enctype="multipart/form-data" data-busy>
+    <div class="form-row">
+      <label class="field">Company name
+        <input name="name" type="text" required maxlength="120" value="{{ form.name if form else '' }}">
+      </label>
+      <label class="field">Currency
+        <select name="currency">
+          {% for c in currencies or [] %}<option value="{{ c }}" {% if form and form.currency == c %}selected{% endif %}>{{ c }}</option>{% endfor %}
+        </select>
+      </label>
+    </div>
+
+    <label class="field"><span>Client id <small class="muted">(optional)</small></span>
+      <input name="client_id" type="text" pattern="[a-z0-9_]{2,40}" maxlength="40" value="{{ form.client_id if form else '' }}" autocapitalize="none" spellcheck="false">
+      <span class="help">Short id used in links and file names. Left empty, it is made from the name.</span>
+    </label>
+
+    <label class="field">Sales history
+      <input name="file" type="file" accept=".csv" required>
+      <span class="help">A CSV with monthly sales per customer and item, ideally 3+ years.{% if columns %} Required columns: {% for col in columns %}<code>{{ col }}</code>{% if not loop.last %}, {% endif %}{% endfor %}.{% endif %}
+        <a href="/clients/template.csv">Download a sample file</a></span>
+    </label>
+
+    <label class="field"><span>About the company <small class="muted">(optional)</small></span>
+      <textarea name="about" rows="3" maxlength="2000">{{ form.about if form else '' }}</textarea>
+      <span class="help">What the company sells and to whom (helps the AI draft its profile later).</span>
+    </label>
+
+    <h3 class="form-section">Client login</h3>
+    <div class="form-row">
+      <label class="field">Username
+        <input name="username" type="text" required maxlength="60" placeholder="haveli_admin" autocomplete="off" autocapitalize="none" spellcheck="false" value="{{ form.username if form else '' }}">
+      </label>
+      <label class="field">Password
+        <input name="password" type="password" required minlength="6" autocomplete="new-password">
+      </label>
+    </div>
+
+    <div class="form-foot">
+      <button type="submit" {% if preview %}disabled{% endif %}>{{ icon('plus') }} Create client</button>
+    </div>
+    <p class="small muted" style="margin:0">The app loads the sales file and makes the first forecast. The company profile is then drafted by the AI from the client's Profile tab.</p>
+  </form>
+</section>
+{% endblock %}

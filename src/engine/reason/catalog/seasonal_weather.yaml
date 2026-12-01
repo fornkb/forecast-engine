@@ -3,9 +3,12 @@ kind: weather
 description: >-
   Monthly temperature and rainfall outlook for a region versus its 10-year normal (Open-Meteo,
   ECMWF SEAS5). Python also measures how each listed family's sales reacted to unusually hot,
-  cold, wet or dry months in that region in the past, and applies that to the outlook.
+  cold, wet or dry months in that region in the past, and applies that to the outlook. measure
+  names the weather the mechanism is about (temperature, rain, temperature,rain or none);
+  months limits it to the calendar months it applies in (e.g. 11,12,1,2).
 connectors: [weather]
 required_params: [region]
+optional_params: [measure, months]
 mechanism_hint: >-
   Months that are unusually hot, cold, wet or dry compared with normal can raise or lower
   demand, production or logistics; both directions count. The normal seasonal pattern is

@@ -5,6 +5,7 @@ description: Temperature outlook for a region plus heat-related news. Kept for e
 connectors: [weather, news]
 news_query: 'heatwave {region_name}'
 required_params: [region]
+default_params: {measure: temperature}
 mechanism_hint: >-
   Unusual heat can change what people buy and how much, and can affect production and
   logistics.
