@@ -217,3 +217,34 @@ def test_a_change_past_its_measured_size_is_not_called_measured(tmp_path):
     (kept,), _ = adjuster.check(beyond, findings, view, 50)
     assert kept.basis == "ai_estimate" and kept.change_pct == 12  # the number stays the AI's
     assert "beyond_measured_size_relabelled_ai_estimate" in kept.flags
+
+
+class _AdjusterTimesOut(FakeModel):
+    """The review call answers; the adjuster call times out until `fail` is cleared."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fail = True
+
+    def generate(self, *, schema, **kwargs):
+        if schema is AdjustOut and self.fail:
+            from engine.reason.llm import LLMError
+
+            self.prompts.append((kwargs.get("name", ""), ""))
+            raise LLMError("openai_network_error", retryable=True)
+        return super().generate(schema=schema, **kwargs)
+
+
+def test_a_failed_adjuster_call_is_retried_not_served_from_the_saved_run(tmp_path):
+    """A review whose adjuster call failed (a timeout) is not a finished answer: running the
+    same review again must try the adjuster again instead of returning the unadjusted run."""
+    client, (store, _) = make_client(tmp_path, adjuster=True), seed_store(tmp_path)
+    pack = write_pack(tmp_path)
+    model = _AdjusterTimesOut()
+    for full in (False, True):  # "reassess all" repeats the very same inputs
+        model.fail = True
+        first = _run(client, store, pack, model, full=full)
+        assert first.adjuster_status == "failed" and first.adjusted == []
+        model.fail = False
+        second = _run(client, store, pack, model, full=full)
+        assert second.adjuster_status == "ran" and second.adjusted, full

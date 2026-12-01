@@ -35,6 +35,7 @@ from engine.reason.outcome import outcome
 from engine.reason.profile import (
     CALENDAR_ID,
     SCAN_ID,
+    company_files,
     driver_label,
     load_catalog,
     load_profile,
@@ -850,15 +851,19 @@ def create_app(
         return back(here, ok=message, anchor=finding_id)
 
     @app.get("/c/{client_id}/runs/{reason_id}/download/{fmt}")
-    def download(client_id: str, reason_id: str, fmt: str):
+    def download(request: Request, client_id: str, reason_id: str, fmt: str):
         _, store, run = load_run(client_id, reason_id)
         name = f"{client_id}_{reason_id}"
+        # AI cost and tokens stay with the ERP provider, in downloads as on the pages.
+        admin = current(request).is_admin
         if fmt == "html":
-            body, media = render_html(run, score_run(store, run)), "text/html"
+            body, media = render_html(run, score_run(store, run), show_cost=admin), "text/html"
         elif fmt == "md":
-            body, media = render_markdown(run, score_run(store, run)), "text/markdown"
+            body = render_markdown(run, score_run(store, run), show_cost=admin)
+            media = "text/markdown"
         elif fmt == "json":
-            body, media = run.model_dump_json(indent=2), "application/json"
+            shown = run if admin else run.model_copy(update={"calls": []})
+            body, media = shown.model_dump_json(indent=2), "application/json"
         elif fmt == "csv":
             buffer = io.StringIO()
             writer = csv.writer(buffer)
@@ -934,11 +939,22 @@ def create_app(
         text = yaml_text.replace("\r\n", "\n")
         try:
             profile = parse_profile(text)
-        except ReasoningError as exc:
+            if not current(request).is_admin:
+                # A file path reads from the project folder, where every client's data lives.
+                try:
+                    before = company_files(load_profile(client))
+                except ReasoningError:
+                    before = set()
+                if not company_files(profile) <= before:
+                    raise PermissionError(
+                        "Company files (a driver's file setting) are set by your ERP provider. "
+                        "Ask them to add or change one."
+                    )
+        except (ReasoningError, PermissionError) as exc:
             return page(
                 request,
                 "profile.html",
-                status_code=422,
+                status_code=403 if isinstance(exc, PermissionError) else 422,
                 client_id=client_id,
                 tab="profile",
                 job=runner.running(client_id),

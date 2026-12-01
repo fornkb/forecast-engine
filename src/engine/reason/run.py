@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -29,8 +29,10 @@ from engine.reason.connectors import Context, http_get
 from engine.reason.connectors.http import HttpTransport
 from engine.reason.connectors.reader import PageReader, read_articles, read_page
 from engine.reason.connectors.scenario import ScenarioPack
+from engine.reason.connectors.window import is_past
 from engine.reason.forecast import (
     ForecastView,
+    add_months,
     latest_forecast_run,
     limit_months,
     load_forecast,
@@ -341,6 +343,15 @@ def run_review(
         if as_of == datetime.now(zone).date()
         else datetime(as_of.year, as_of.month, as_of.day, 12, tzinfo=UTC)
     )
+    # A past-dated review sees only sales known on its date: the forecast it reviews must have
+    # been made from history that had ended by then, or every measure would use later sales.
+    if is_past(moment) and add_months(view.cutoff_period, 1) - timedelta(days=1) > as_of:
+        raise ReasoningError(
+            f"Forecast run {run_id} was made from sales up to {view.cutoff_period:%Y-%m}, after "
+            f"the review date {as_of.isoformat()}. For a past review, first make a forecast "
+            f"from the sales known then (`engine forecast --cutoff YYYY-MM`), whose cutoff month "
+            "ended by the review date."
+        )
 
     # --full ignores the last run: every driver is reassessed with all its articles.
     previous = None if options.full else records.latest_run(store)
@@ -431,7 +442,8 @@ def run_review(
     )
     if not options.dry_run:
         saved = records.run_by_inputs(store, inputs_hash)
-        if saved is not None:
+        # A failed adjuster call (a timeout, a provider error) is retried, not reused.
+        if saved is not None and saved.adjuster_status != "failed":
             return saved
     reason_id = f"R{as_of:%Y%m%d}-{inputs_hash[:6]}"
 
@@ -671,7 +683,10 @@ def apply_overrides(
     for override in overrides:
         records.save_override(store, override)
     profile = load_profile(client)
-    view = load_forecast(client, store, profile, run.forecast_run_id)
+    # The same months the review covered (a review may check only the next month or quarter).
+    view = limit_months(
+        load_forecast(client, store, profile, run.forecast_run_id), len(run.months)
+    )
     original = [
         f.model_copy(
             update={

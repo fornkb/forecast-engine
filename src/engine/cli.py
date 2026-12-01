@@ -101,6 +101,9 @@ def _ensure_profiles(store: EngineStore, client: ClientProfile, fact: pl.DataFra
             return profiles
     console.print("[dim]   no series profiles found — computing them now[/dim]")
     profiles = profile_series(fact, client.patterns, client.calendar.seasonal_period)
+    profiles = assign_volume_segments(
+        profiles, client.segments.head_share, client.segments.mid_share
+    )
     store.write_series_profiles(profiles)
     return profiles
 
@@ -457,6 +460,23 @@ def forecast(
                 "[yellow]No arbitration available — run `engine backtest` first. "
                 f"Falling back to {profile.models.baseline}.[/yellow]"
             )
+        else:
+            # Series the backtest could not choose for (too little history, or new since)
+            # are still forecast, with the baseline, rather than dropped.
+            chosen = set(selection["series_id"].to_list())
+            missing = sorted(set(fact["series_id"].unique().to_list()) - chosen)
+            if missing:
+                console.print(
+                    f"[yellow]{len(missing)} series have no model choice from the backtest "
+                    f"(short or new history); they use {profile.models.baseline}.[/yellow]"
+                )
+                baseline = [profile.models.baseline] * len(missing)
+                selection = pl.concat(
+                    [
+                        selection.select("series_id", "model"),
+                        pl.DataFrame({"series_id": missing, "model": baseline}),
+                    ]
+                )
 
     models = (
         [model]

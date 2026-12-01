@@ -544,3 +544,42 @@ def test_measured_finding_within_noise_is_downgraded_but_still_bounded():
     assert finding.tier == "judgment" and "measured_effect_within_noise" in finding.flags
     assert finding.high_pct == pytest.approx(6.3)  # still no more than 1.5x the history
     assert finding.basis == "measured:bottles:2024-01"  # copies still merge in the bands
+
+
+def test_draft_never_invents_company_file_paths():
+    """An onboarding draft may keep a company file an admin already set, but never adds one:
+    the AI answers from text the client writes, and a file path reads from the project folder,
+    where every client's data lives."""
+    from engine.reason.profile import from_draft, load_catalog
+
+    def driver(driver_id: str, path: str) -> dict:
+        return {
+            "id": driver_id,
+            "template": "indicator",
+            "families": [],
+            "mechanism": "",
+            "params": [{"name": "file", "value": path}, {"name": "column", "value": "x"}],
+        }
+
+    draft = ProfileDraftOut.model_validate(
+        {
+            "company_name": "X",
+            "summary": "",
+            "regions": [],
+            "families": [],
+            "drivers": [
+                driver("visitors", "config/files/visitors.csv"),
+                driver("peek", "data/processed/other/sales.csv"),
+            ],
+            "scan_topics": [],
+            "questions": [],
+        }
+    )
+    profile = from_draft(
+        draft, load_catalog(), set(), keep_files=frozenset({"config/files/visitors.csv"})
+    )
+    files = {d.id: d.params.get("file") for d in profile.drivers}
+    assert files == {"visitors": "config/files/visitors.csv", "peek": None}
+    assert "peek" in profile.notes and "file" in profile.notes
+    fresh = from_draft(draft, load_catalog(), set())
+    assert all("file" not in d.params for d in fresh.drivers)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import re
 import shutil
 import threading
 from datetime import date
@@ -395,6 +396,29 @@ def test_decisions_are_recorded_under_the_signed_in_login(tmp_path, users_path):
     assert "accepted by acme_admin" in page.text.lower() or "Accepted by acme_admin" in page.text
 
 
+
+def test_client_downloads_carry_no_ai_cost(tmp_path, users_path):
+    """Clients never see AI cost or token counts: not on the review page, and not in the
+    report, Markdown or JSON they download. The ERP provider's admin still sees them."""
+    from engine.reason import store as records
+
+    app = build(tmp_path)
+    Users(users_path).add("acme_admin", "secret1", "client", "testwater")
+    admin = signed_in(app)
+    admin.post("/c/testwater/review", data={"scenario": PACK, "action": "run"})
+    run = records.latest_run(seed_store_for(tmp_path))
+    assert run.calls and run.calls[0].cost is not None
+    base = f"/c/testwater/runs/{run.reason_id}/download"
+    client = login(app, "acme_admin", "secret1")
+    data = client.get(f"{base}/json").json()
+    assert data["calls"] == [] and "tokens" not in client.get(f"{base}/json").text
+    for fmt in ("html", "md"):
+        text = client.get(f"{base}/{fmt}").text
+        assert not re.search(r"cost (unknown|[\d.]+)", text) and "AI calls" not in text
+    assert admin.get(f"{base}/json").json()["calls"]
+    assert re.search(r"cost (unknown|[\d.]+)", admin.get(f"{base}/md").text)
+
+
 def seed_store_for(tmp_path):
     from engine.store import EngineStore
 
@@ -741,3 +765,30 @@ def test_read_sales_keeps_given_description_and_uom_and_fills_blanks():
 def test_read_sales_explains_what_is_wrong(data, message):
     with pytest.raises(newclient.SetupError, match=message):
         newclient.read_sales(data)
+
+
+def test_client_login_cannot_point_a_driver_at_another_companys_files(acme, app, tmp_path):
+    """Company files are read from the project folder, where every client's data lives. A
+    client login edits its profile, but must not add or change a driver's `file`: that would
+    let it read another company's sales into its own reviews."""
+    path = tmp_path / "config" / "profiles" / "testwater.yaml"
+    current = path.read_text(encoding="utf-8")
+    profile = yaml.safe_load(current)
+    profile["drivers"].append(
+        {
+            "id": "peek",
+            "template": "indicator",
+            "families": ["*"],
+            "params": {"file": "data/processed/other/sales.csv", "column": "quantity"},
+        }
+    )
+    refused = acme.post("/c/testwater/profile", data={"yaml_text": yaml.safe_dump(profile)})
+    assert refused.status_code == 403 and "ERP provider" in refused.text
+    assert path.read_text(encoding="utf-8") == current
+    # Edits that leave the company files alone still save.
+    kept = acme.post("/c/testwater/profile", data={"yaml_text": "# note\n" + current})
+    assert "Profile saved" in kept.text
+    # The ERP provider's admin sets company files.
+    admin = login(app, "admin", "admin123")
+    saved = admin.post("/c/testwater/profile", data={"yaml_text": yaml.safe_dump(profile)})
+    assert "Profile saved" in saved.text and "data/processed/other" in path.read_text("utf-8")

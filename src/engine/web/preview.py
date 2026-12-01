@@ -1,6 +1,6 @@
 """Preview mode: see every page work without an API key.
 
-`engine web --preview` (or `python web.py --preview`) runs the app on a copy of
+`engine web --preview` (or `python launch/web.py --preview`) runs the app on a copy of
 each client's store, with a script standing in for the AI. The script reads the
 same packet the model would get and writes plausible sample answers that cite
 the packet's own ids, so Python's checks, bands, decisions and reports all run

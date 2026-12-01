@@ -19,7 +19,7 @@ from engine.reason.forecast import load_forecast
 from engine.reason.profile import load_profile
 from engine.reason.report import render_html, render_markdown
 from engine.reason.run import Options, run_review
-from engine.reason.schemas import AdjustedRow
+from engine.reason.schemas import AdjustedRow, ReasoningError
 from engine.reason.score import score_run
 
 PAST = datetime(2025, 6, 2, 12, tzinfo=UTC)
@@ -179,3 +179,32 @@ def test_forecast_cutoff_replays_a_past_forecast(tmp_path, monkeypatch):
     stored = store.load_forecasts(run_id)
     assert set(stored["cutoff_period"].to_list()) == {date(2026, 10, 1)}
     assert sorted(set(stored["period"].to_list())) == [date(2026, 11, 1), date(2026, 12, 1)]
+
+
+def test_past_review_refuses_a_forecast_made_from_later_sales(tmp_path, monkeypatch):
+    """A review dated in the past must not review a forecast whose sales history runs past
+    that date: the history, the measured effects and the forecast itself would all use sales
+    that were not known yet. A forecast made at an earlier cutoff is accepted."""
+    client = make_client(tmp_path)
+    store, latest = seed_store(tmp_path)  # sales and forecast cutoff run to 2027-02
+    with pytest.raises(ReasoningError, match="cutoff"):
+        run_review(
+            client,
+            store,
+            None,
+            Options(scenario=write_pack(tmp_path), client=FakeModel(), as_of=date(2026, 5, 3)),
+        )
+    monkeypatch.setattr(engine_cli, "_load", lambda client_id: (client, store))
+    result = CliRunner().invoke(
+        engine_cli.app,
+        ["forecast", "--client", "testwater", "--cutoff", "2026-04", "--horizon", "2",
+         "--model", "naive"],
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    run = run_review(
+        client,
+        store,
+        None,
+        Options(scenario=write_pack(tmp_path), client=FakeModel(), as_of=date(2026, 5, 3)),
+    )
+    assert run.forecast_run_id != latest and run.as_of == date(2026, 5, 3)

@@ -1,7 +1,7 @@
 """Open the forecast reasoning web app.
 
-    python web.py              real mode (live AI calls need an API key)
-    python web.py --preview    no key needed: sample answers on a copy of the data
+    python launch/web.py              real mode (live AI calls need an API key)
+    python launch/web.py --preview    no key needed: sample answers on a copy of the data
 
 Double-clicking this file also works: it restarts itself with the project's
 .venv Python, which has the packages installed. Same as `engine web`.
@@ -13,7 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent  # the project folder
 VENV_PYTHON = ROOT / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
 
 

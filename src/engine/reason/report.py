@@ -276,7 +276,7 @@ def score_html(score: Score | None, names: dict[str, str]) -> str:
   {f'<ul class="gaps">{notes}{missing}</ul>' if notes or missing else ""}"""
 
 
-def render_html(run: ReasonRun, score: Score | None = None) -> str:
+def render_html(run: ReasonRun, score: Score | None = None, show_cost: bool = True) -> str:
     refs = {ref.id: ref for ref in run.references}
     used = totals(run)
     findings_by_family: dict[str, list[Finding]] = {}
@@ -379,7 +379,7 @@ def render_html(run: ReasonRun, score: Score | None = None) -> str:
   <h2>Gaps and limits</h2><ul class="gaps">{gaps or "<li>None</li>"}</ul>
   <h2>Sources checked</h2><ul class="cites">{_sources(run) or "<li>–</li>"}</ul>
   <footer>Run {escape(run.reason_id)} · {escape(run.provider)} {escape(run.model or "")} ·
-   prompt {escape(run.prompt_version)} · cost {escape(cost_text)} · one AI call finds what changed,
+   prompt {escape(run.prompt_version)}{f" · cost {escape(cost_text)}" if show_cost else ""} · one AI call finds what changed,
    one sizes the adjusted forecast; Python checks every change against its checked findings.</footer>
 </main></body></html>"""
 
@@ -410,14 +410,18 @@ def score_markdown(score: Score | None, names: dict[str, str]) -> list[str]:
     return lines
 
 
-def render_markdown(run: ReasonRun, score: Score | None = None) -> str:
+def render_markdown(run: ReasonRun, score: Score | None = None, show_cost: bool = True) -> str:
     used = totals(run)
     result = outcome(run)
     lines = [
         f"# External factors · {run.client_id} · {run.as_of:%d %b %Y}",
         "",
-        f"Forecast run {run.forecast_run_id} · run `{run.reason_id}` · {used['calls']} AI calls · "
-        f"cost {'unknown' if used['cost'] is None else used['cost']}",
+        f"Forecast run {run.forecast_run_id} · run `{run.reason_id}`"
+        + (
+            f" · {used['calls']} AI calls · cost {'unknown' if used['cost'] is None else used['cost']}"
+            if show_cost
+            else ""
+        ),
         "",
         f"**{result.headline}.**",
     ]

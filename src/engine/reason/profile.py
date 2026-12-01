@@ -446,10 +446,22 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_") or "family"
 
 
+def company_files(profile: CompanyProfile) -> set[str]:
+    """The company files a profile's drivers read (the `file` param of indicator, notices)."""
+    return {str(d.params["file"]).strip() for d in profile.drivers if d.params.get("file")}
+
+
 def from_draft(
-    draft: ProfileDraftOut, catalog: dict[str, DriverTemplate], known_groups: set[str]
+    draft: ProfileDraftOut,
+    catalog: dict[str, DriverTemplate],
+    known_groups: set[str],
+    keep_files: frozenset[str] = frozenset(),
 ) -> CompanyProfile:
-    """Turn the model's draft into a profile, dropping anything that does not check out."""
+    """Turn the model's draft into a profile, dropping anything that does not check out.
+
+    A company file path is kept only when an admin already set it (`keep_files`): a path reads
+    from the project folder, where every client's data lives, so a draft never adds one.
+    """
     notes = []
     families, used = [], set()
     for item in draft.families:
@@ -485,6 +497,9 @@ def from_draft(
                 params[param.name] = [v.strip() for v in value.split(",") if v.strip()]
             else:
                 params[param.name] = value
+        if "file" in params and str(params["file"]).strip() not in keep_files:
+            del params["file"]
+            notes.append(f"{_slug(item.id)}: company file paths are set by an admin, not drafted")
         drivers.append(
             Driver(
                 id=_slug(item.id),
@@ -567,4 +582,4 @@ def apply_answers(
         effort=effort,
     )
     groups = set(store.load_dim()["item_group"].drop_nulls().to_list())
-    return from_draft(result.data, catalog, groups), result
+    return from_draft(result.data, catalog, groups, frozenset(company_files(current))), result

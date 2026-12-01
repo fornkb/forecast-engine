@@ -370,3 +370,26 @@ def test_review_months_setting_limits_the_review(tmp_path):
     assert len(run.months) == 1 and all(len(f.months) == 1 for f in run.findings)
     whole = _run(client, store, write_pack(tmp_path), FakeModel(), months=2)
     assert len(whole.months) == 2 and whole.reason_id != run.reason_id
+
+
+def test_decision_on_a_shorter_review_keeps_its_months(tmp_path):
+    """A planner's decision recomputes a review limited to the next month on that month only:
+    the bands, families and adjusted rows must not spread to the rest of the horizon."""
+    client, (store, _) = make_client(tmp_path, adjuster=True), seed_store(tmp_path)
+    run = _run(client, store, write_pack(tmp_path), FakeModel(), months=1)
+    assert len(run.months) == 1
+    target = run.findings[0]
+    decided = apply_override(
+        client,
+        store,
+        Override(
+            reason_id=run.reason_id,
+            finding_id=target.finding_id,
+            action="accept",
+            actor="planner",
+            at=datetime.now(UTC),
+        ),
+    )
+    assert {b.period for b in decided.bands} == set(run.months)
+    assert {r.period for r in decided.adjusted} <= set(run.months)
+    assert all([m.period for m in f.months] == run.months for f in decided.families)

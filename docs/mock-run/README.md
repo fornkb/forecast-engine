@@ -42,7 +42,7 @@ $env:OPENAI_API_KEY = "<your key>"
 Check that `gpt-6.2-sol` and `gpt-6-luna` exist on your OpenAI account. If not, change
 `reasoning.llm.model`, `triage_model` and `rates` in `config/clients/demo_haveliharvest.yaml`.
 
-**2. Start the site** from the same window, so it sees the key: `python web.py`. Pick **Haveli
+**2. Start the site** from the same window, so it sees the key: `python launch/web.py`. Pick **Haveli
 Harvest Oils** in the sidebar and type your name under "Signed in as". The summary says the
 company profile is missing; that's expected.
 
@@ -106,7 +106,7 @@ on the site shows the real figures. A second review with no new news costs nothi
 | Symptom | Fix |
 | --- | --- |
 | "model not found" or similar from OpenAI | Change the model names in `config/clients/demo_haveliharvest.yaml`, then restart the site |
-| `OPENAI_API_KEY is not set` | Set it in the same PowerShell window, then start `python web.py` from there |
+| `OPENAI_API_KEY is not set` | Set it in the same PowerShell window, then start `python launch/web.py` from there |
 | News rows say "GDELT news is limiting requests from this network" | Haveli now uses **Google News RSS** (`provider: google`, no key), because GDELT refused this network. If you switched back to GDELT and see this, set `news: {provider: google, edition: "IN:en", lookback_days: 30, max_articles_per_driver: 6}` in `config/clients/demo_haveliharvest.yaml` and restart the site. For a licensed source, use Brave: `provider: brave` plus `BRAVE_SEARCH_API_KEY` in `.env` |
 | A news row shows 0 articles | The search found nothing in the last 30 days. That is a real answer, not a failure. If the search phrase is long and specific, shorten it to 2–5 words in *Edit as YAML* |
 | You want to redo onboarding | Delete `config/profiles/demo_haveliharvest.yaml` and start again at step 3 |

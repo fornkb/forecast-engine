@@ -345,7 +345,7 @@ $env:OPENAI_API_KEY = "<your key>"     # set before starting; Settings shows whe
 engine web                             # --port 8080, --no-open
 ```
 
-Without a terminal: double-click **`web.bat`** in the project folder (or run `python web.py`).
+Without a terminal: double-click **`launch/web.bat`** (or run `python launch/web.py`).
 
 **Sign-in and client pages.** Everyone signs in. Logins live in `config/users.yaml`, with
 passwords stored only as salted hashes. Two kinds of login:
@@ -371,7 +371,7 @@ written. The app then writes `config/clients/<id>.yaml`, keeps the file as
 `engine forecast` as a background job. The company's AI profile is then drafted from its
 Profile tab.
 
-**Preview mode, no API key needed:** double-click **`web_preview.bat`** (or `engine web --preview`).
+**Preview mode, no API key needed:** double-click **`launch/web_preview.bat`** (or `engine web --preview`).
 A script writes sample answers in place of the AI, so every page, check, band, decision and
 download can be tried. It works on a fresh copy of each store under
 `data/processed/_preview/`, labels every page and run as a preview, keeps profiles read-only

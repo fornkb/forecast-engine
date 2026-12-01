@@ -1,4 +1,4 @@
-"""`engine web` (and `python web.py`): start the local web interface."""
+"""`engine web` (and `python launch/web.py`): start the local web interface."""
 
 from __future__ import annotations
 

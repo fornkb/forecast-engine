@@ -1522,6 +1522,6 @@ pip install -e ".[web,openai]"
 engine web                          # opens http://127.0.0.1:8000
 ```
 
-Or double-click `web.bat`. `web_preview.bat` shows every page working without an API key,
+Or double-click `launch/web.bat`. `launch/web_preview.bat` shows every page working without an API key,
 using sample answers on a copy of the data.
 
