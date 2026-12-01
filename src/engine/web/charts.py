@@ -17,7 +17,11 @@ from markupsafe import Markup
 
 W, H = 760, 260
 LEFT, RIGHT, TOP, BOTTOM = 52, 16, 16, 28
-BAND_LABEL = {"model": "Model range (p10–p90)", "whatif": "What-if band"}
+BAND_LABEL = {
+    "model": "Model range (p10–p90)",
+    "whatif": "What-if band",
+    "adjusted": "AI-adjusted range",
+}
 
 
 def compact(value: float | None) -> str:
@@ -62,6 +66,8 @@ def trend_chart(
             forecast = _get(item, "baseline")
         if band == "model":
             low, high = _get(item, "p10"), _get(item, "p90")
+        elif band == "adjusted":
+            low, high = _get(item, "adjusted_low"), _get(item, "adjusted_high")
         else:
             low, high = _get(item, "low"), _get(item, "high")
         low = forecast if low is None else low
@@ -72,13 +78,15 @@ def trend_chart(
             "low": round(low, 1),
             "high": round(high, 1),
         }
-        if band == "whatif" and _get(item, "p10") is not None:
+        if band in ("whatif", "adjusted") and _get(item, "p10") is not None:
             point["p10"], point["p90"] = _get(item, "p10"), _get(item, "p90")
+        if band == "adjusted" and _get(item, "adjusted") is not None:
+            point["adjusted"] = round(_get(item, "adjusted"), 1)
         points.append(point)
     values = [
         v
         for p in points
-        for k in ("actual", "forecast", "low", "high")
+        for k in ("actual", "forecast", "low", "high", "adjusted")
         if (v := p.get(k)) is not None
     ]
     tick = _nice_step(max(values, default=1.0) * 1.05 / 4)
@@ -124,6 +132,17 @@ def trend_chart(
         parts.append(f'<polyline class="forecast" points="{" ".join(line)}"/>')
         for i, p in forecast:
             parts.append(f'<circle class="dot" cx="{x(i):.1f}" cy="{y(p["forecast"]):.1f}" r="3"/>')
+        moved = [(i, p) for i, p in forecast if "adjusted" in p]
+        if moved:
+            path = [f"{x(i):.1f},{y(p['adjusted']):.1f}" for i, p in moved]
+            if first:
+                path.insert(0, f"{x(first - 1):.1f},{y(points[first - 1]['actual']):.1f}")
+            parts.append(f'<polyline class="adjusted" points="{" ".join(path)}"/>')
+            for i, p in moved:
+                parts.append(
+                    f'<circle class="dot adjusted-dot" cx="{x(i):.1f}" cy="{y(p["adjusted"]):.1f}"'
+                    ' r="3"/>'
+                )
     actual = " ".join(
         f"{x(i):.1f},{y(p['actual']):.1f}" for i, p in enumerate(points) if "actual" in p
     )

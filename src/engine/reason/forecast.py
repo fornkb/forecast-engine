@@ -151,9 +151,13 @@ def load_forecast(
     months = sorted({row.period for row in rows})
     cutoff = points["cutoff_period"].max()
 
+    # Only the history the forecast was made from. A forecast made at an earlier cutoff (a
+    # replay) must never see the sales that came after it, even though the store has them.
     history: dict[str, dict[date, float]] = defaultdict(lambda: defaultdict(float))
     fact = store.load_fact()
     for record in fact.select("series_id", "period", "quantity").iter_rows(named=True):
+        if record["period"] > cutoff:
+            continue
         history[family_of.get(record["series_id"], UNASSIGNED)][record["period"]] += float(
             record["quantity"]
         )

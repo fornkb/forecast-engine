@@ -12,7 +12,7 @@ import yaml
 
 from engine.config.schema import ClientProfile
 from engine.reason.llm.base import LLMResult, request_hash
-from engine.reason.schemas import ReasoningOut, TriageOut, Usage
+from engine.reason.schemas import AdjustOut, ReasoningOut, TriageOut, Usage
 from engine.store import EngineStore
 
 MONTHS = [date(2027, 3, 1), date(2027, 4, 1)]
@@ -60,8 +60,16 @@ def history_values(month: date, base: float) -> float:
     return base * (1.3 if month.month in (3, 4, 5) else 1.0) * lift
 
 
-def make_client(tmp_path: Path, *, calendar: bool = False, **budget) -> ClientProfile:
-    """The holiday check is off unless a test asks for it, so older tests see only their drivers."""
+def make_client(
+    tmp_path: Path,
+    *,
+    calendar: bool = False,
+    adjuster: bool = False,
+    sources: dict | None = None,
+    **budget,
+) -> ClientProfile:
+    """The holiday check and the adjuster call are off unless a test asks for them, so the
+    tests of the first stage see only their drivers and their one review call."""
     profile_file = tmp_path / "config" / "profiles" / "testwater.yaml"
     profile_file.parent.mkdir(parents=True, exist_ok=True)
     profile_file.write_text(yaml.safe_dump(PROFILE), encoding="utf-8")
@@ -80,7 +88,8 @@ def make_client(tmp_path: Path, *, calendar: bool = False, **budget) -> ClientPr
                     "rates": {"big": {"input_per_m": 2, "output_per_m": 10}},
                 },
                 "budget": {"max_judgment_pct": 10, "triage_threshold": 12, **budget},
-                "sources": {"cache_hours": 0, "calendar": calendar},
+                "adjuster": {"enabled": adjuster},
+                "sources": {"cache_hours": 0, "calendar": calendar, **(sources or {})},
             },
         }
     )
@@ -219,6 +228,62 @@ def write_pack(tmp_path: Path, extra_resin: list[dict] | None = None, many: int 
     return path
 
 
+FINDING_LINE = re.compile(
+    r"^(F\d+) \| [^|]+ \| (\w+) \| (\w+) \| ([^|]+) \| "
+    r"(?:proposed ([+-]?[\d.]+)%\.\.([+-]?[\d.]+)%|no size proposed)",
+    flags=re.M,
+)
+
+
+def adjust_answer(prompt: str) -> dict:
+    """The adjuster's answer: each sized finding's midpoint, plus deliberately bad changes."""
+    changes = []
+    for fid, family, _direction, months, low, high in FINDING_LINE.findall(prompt):
+        if not low:
+            continue
+        low, high = float(low), float(high)
+        for month in months.split(", "):
+            changes.append(
+                {
+                    "family_id": family,
+                    "month": month.strip(),
+                    "customers": [],
+                    "change_pct": (low + high) / 2,
+                    "low_pct": low,
+                    "high_pct": high,
+                    "finding_ids": [fid],
+                    "basis": "measured",
+                    "reasoning": f"Sized from {fid}.",
+                }
+            )
+    bad = {
+        "customers": [],
+        "low_pct": 1,
+        "high_pct": 3,
+        "basis": "ai_estimate",
+        "reasoning": "Must be dropped.",
+    }
+    changes += [
+        {
+            **bad,
+            "family_id": "bottles",
+            "month": "2027-03",
+            "change_pct": 2,
+            "finding_ids": ["F99"],
+        },
+        {**bad, "family_id": "nowhere", "month": "2027-03", "change_pct": 2, "finding_ids": ["F1"]},
+        {
+            **bad,
+            "family_id": "bottles",
+            "month": "2027-04",
+            "change_pct": 2,
+            "customers": ["NOBODY"],
+            "finding_ids": ["F1"],
+        },
+    ]
+    return {"summary": "Adjusted where the findings support it.", "changes": changes}
+
+
 class FakeModel:
     """Answers from the packet's own ids, including deliberately bad bits to test the checks."""
 
@@ -229,6 +294,16 @@ class FakeModel:
 
     def generate(self, *, system, prompt, schema, model, max_output_tokens, effort=None, name=""):
         self.prompts.append((name, prompt))
+        if schema is AdjustOut:
+            data = AdjustOut.model_validate(adjust_answer(prompt))
+            return LLMResult(
+                data=data,
+                text=data.model_dump_json(),
+                usage=Usage(input_tokens=len(prompt) // 4, output_tokens=200),
+                provider="openai",
+                model=model,
+                request_hash=request_hash("openai", model, system, prompt, schema),
+            )
         if schema is TriageOut:
             ids = re.findall(r"^(T\d+) \|", prompt, flags=re.M)
             data = TriageOut.model_validate(

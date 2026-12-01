@@ -13,19 +13,21 @@ did, 2 when there is a lot of news to screen. The same inputs twice return the s
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from engine.config.schema import ClientProfile
+from engine.reason import adjuster
 from engine.reason import store as records
 from engine.reason.adjust import bands, check, check_new, effective, number
 from engine.reason.causes import tag as tag_causes
 from engine.reason.config import ReasoningConfig
 from engine.reason.connectors import Context, http_get
 from engine.reason.connectors.http import HttpTransport
+from engine.reason.connectors.reader import PageReader, read_articles, read_page
 from engine.reason.connectors.scenario import ScenarioPack
 from engine.reason.forecast import (
     ForecastView,
@@ -52,6 +54,7 @@ from engine.reason.profile import (
 )
 from engine.reason.reasoner import PROMPT_VERSION, build_packets, header, system_prompt
 from engine.reason.schemas import (
+    AdjustOut,
     CompanyProfile,
     Finding,
     LLMCall,
@@ -65,7 +68,14 @@ from engine.reason.schemas import (
     digest,
 )
 from engine.reason.signals import SETUP_KINDS, collect, new_articles
-from engine.reason.triage import SCAN_MECHANISM, apply_triage, prefilter, round_robin, triage_prompt
+from engine.reason.triage import (
+    SCAN_MECHANISM,
+    apply_triage,
+    prefilter,
+    round_robin,
+    skip_listings,
+    triage_prompt,
+)
 from engine.reason.triage import SYSTEM as TRIAGE_SYSTEM
 from engine.store.duckdb_store import EngineStore
 
@@ -104,6 +114,7 @@ class Options:
     months: int | None = None
     http: HttpTransport = http_get
     client: LLMClient | None = None  # injected in tests
+    reader: PageReader | None = None  # article page reader; injected in tests
 
 
 class _Caller:
@@ -133,6 +144,8 @@ class _Caller:
                 effort=(
                     (self.config.llm.triage_effort or self.config.llm.effort)
                     if stage == "triage"
+                    else (self.config.adjuster.effort or self.config.llm.effort)
+                    if stage == "adjust"
                     else self.config.llm.effort
                 ),
                 name=stage,
@@ -224,6 +237,68 @@ def _measured_index(packet_refs: dict, states) -> dict[str, dict]:
     return {key: by_summary.get(ref.text, {}) for key, ref in packet_refs.items() if key[0] == "M"}
 
 
+@dataclass
+class _Adjusted:
+    adjustments: list
+    summary: str = ""
+    status: str = "off"
+    notes: list[str] = field(default_factory=list)
+
+
+def _adjust(
+    client: ClientProfile,
+    config: ReasoningConfig,
+    profile: CompanyProfile,
+    view: ForecastView,
+    findings: list[Finding],
+    references: dict[str, Reference],
+    previous: ReasonRun | None,
+    caller: _Caller,
+    options: Options,
+    as_of: date,
+) -> _Adjusted:
+    """The second model call: checked findings -> adjusted forecast (see adjuster.py)."""
+    if not config.adjuster.enabled or options.dry_run:
+        return _Adjusted([], status="off")
+    movers = adjuster.candidates(findings)
+    if not movers:
+        return _Adjusted([], status="no_findings")
+    reused = adjuster.reuse(previous, findings, view)
+    if reused is not None:
+        return _Adjusted(reused, previous.adjuster_summary, "reused")
+    if caller.remaining < 1:
+        return _Adjusted(
+            [],
+            status="skipped",
+            notes=["adjuster: over the call budget; the forecast is shown unadjusted"],
+        )
+    if caller.llm is None:
+        try:
+            caller.llm = get_client(config.llm, options.llm_mode, recordings_path(client))
+        except LLMError as exc:
+            return _Adjusted([], status="failed", notes=[f"adjuster could not start: {exc}"])
+    cap = config.adjuster.max_change_pct
+    prompt = adjuster.build_prompt(
+        profile,
+        view,
+        movers,
+        references,
+        as_of,
+        config.adjuster.history_months,
+        config.adjuster.max_customers,
+    )
+    model = config.adjuster.model or config.llm.model
+    result, call = caller("adjust", model, adjuster.system_prompt(cap), prompt, AdjustOut)
+    if result is None:
+        return _Adjusted(
+            [],
+            status="failed",
+            notes=[f"adjuster call failed ({call.outcome}); forecast unadjusted"],
+        )
+    kept, notes = adjuster.check(result.data, movers, view, cap)
+    return _Adjusted(kept, result.data.summary, "ran", notes)
+
+
 def run_review(
     client: ClientProfile,
     store: EngineStore,
@@ -268,6 +343,7 @@ def run_review(
         sources=config.sources,
         http=options.http,
         history=view.history,
+        base_dir=_config_root(client).parent,
     )
     # The open scan: broad searches that let the model notice what no driver covers.
     scan = (
@@ -339,6 +415,8 @@ def run_review(
             config.budget.model_dump(),
             config.sources.scan,
             config.sources.calendar,
+            config.adjuster.model_dump(),
+            adjuster.PROMPT_VERSION,
             options.full,
             scenario.name if scenario else None,
         ]
@@ -363,6 +441,9 @@ def run_review(
     if scan_assess:
         fresh[SCAN_ID] = new_articles(scan_state, previous)  # last: drivers keep shared stories
     per_driver = config.sources.news.max_articles_per_driver
+    fresh, listings = skip_listings(fresh, config.sources.news.skip_titles)
+    if listings:
+        gaps.append(f"skipped {listings} report or price-listing pages that are not news")
     articles = prefilter(fresh, per_driver, {SCAN_ID: 2 * per_driver})
     total = sum(len(v) for v in articles.values())
     triage_model = llm.triage_model or llm.model
@@ -390,6 +471,12 @@ def run_review(
                 articles = apply_triage(result.data, index, config.budget.max_articles)
     else:
         articles = round_robin(articles, config.budget.max_articles)
+    news = config.sources.news
+    if news.read_articles and scenario is None and not options.dry_run:
+        articles, read = read_articles(
+            articles, options.reader or read_page, news.max_read_articles, news.timeout_seconds
+        )
+        stats["articles_read"] = read
 
     # One packet for all changed drivers (split only if it would exceed the token budget).
     head = header(profile, view, as_of.isoformat())
@@ -418,12 +505,14 @@ def run_review(
         scan_input = (scan, failed_scan, articles.get(SCAN_ID, []), earlier_new)
     cap, new_cap = config.budget.max_judgment_pct, config.budget.max_new_factor_pct
     system = system_prompt(cap, new_cap)
+    # Keep one call for the adjuster when the budget allows a review call as well.
+    reserve = 1 if config.adjuster.enabled and caller.remaining >= 2 else 0
     packets, skipped = build_packets(
         head,
         blocks,
         [d for d in unchanged if d != SCAN_ID],
         max_tokens=config.budget.max_input_tokens,
-        max_packets=max(0, caller.remaining if not options.dry_run else 10),
+        max_packets=max(0, caller.remaining - reserve if not options.dry_run else 10),
         scan=scan_input,
         unavailable=unavailable,
     )
@@ -436,7 +525,9 @@ def run_review(
         rates = llm.rates.get(llm.model)
         guess = Usage(input_tokens=tokens, output_tokens=1500 * len(packets))
         estimate = {
-            "calls": len(packets) + estimate_calls,
+            "calls": len(packets)
+            + estimate_calls
+            + (1 if config.adjuster.enabled and packets else 0),
             "input_tokens": tokens,
             "output_tokens_guess": guess.output_tokens,
             "cost_guess": cost(guess, rates),
@@ -485,6 +576,13 @@ def run_review(
     findings = tag_causes(number([*findings, *carried]), profile.company.regions)
     band_rows, families, stacked = bands(view, findings, config.budget.max_judgment_pct)
     gaps += stacked
+    adjust = _adjust(
+        client, config, profile, view, findings, references, previous, caller, options, as_of
+    )
+    gaps += adjust.notes
+    adjusted_rows, adjustments = [], []
+    if adjust.status in ("ran", "reused", "no_findings"):
+        adjusted_rows, adjustments, families = adjuster.apply(view, adjust.adjustments, families)
     gaps += [f"could not check {item}" for item in unavailable]
     gaps += [f"setup: {item}" for item in setup_notes]
     gaps += [f"{_name(s.driver_id)}: no data this month" for s in states if s.status == "no_data"]
@@ -515,6 +613,10 @@ def run_review(
         not_assessed=not_assessed,
         references=sorted(references.values(), key=lambda r: (r.id[0], int(r.id[1:]))),
         bands=band_rows,
+        adjustments=adjustments,
+        adjusted=adjusted_rows,
+        adjuster_summary=adjust.summary,
+        adjuster_status=adjust.status,
         calls=caller.calls,
         gaps=list(dict.fromkeys(gaps)),
         unassigned_series=len(view.unassigned),
@@ -565,8 +667,32 @@ def apply_overrides(
     ]
     findings = effective(original, records.overrides(store, run.reason_id))
     band_rows, families, _ = bands(view, findings, config.budget.max_judgment_pct)
+    adjusted_rows, adjustments = run.adjusted, run.adjustments
+    if run.adjuster_status in ("ran", "reused"):
+        # An adjustment whose findings were all dismissed no longer applies; it stays listed
+        # with a flag so the planner's decision is visible.
+        base = [
+            a.model_copy(update={"flags": [x for x in a.flags if x != "finding_dismissed"]})
+            for a in run.adjustments
+        ]
+        standing = {a.adjustment_id for a in adjuster.live(base, findings)}
+        adjusted_rows, sized, families = adjuster.apply(
+            view, [a for a in base if a.adjustment_id in standing], families
+        )
+        by_id = {a.adjustment_id: a for a in sized}
+        adjustments = [
+            by_id.get(a.adjustment_id)
+            or a.model_copy(update={"flags": [*a.flags, "finding_dismissed"]})
+            for a in base
+        ]
     updated = run.model_copy(
-        update={"findings": findings, "bands": band_rows, "families": families}
+        update={
+            "findings": findings,
+            "bands": band_rows,
+            "families": families,
+            "adjusted": adjusted_rows,
+            "adjustments": adjustments,
+        }
     )
     records.save_run(store, updated)
     return updated

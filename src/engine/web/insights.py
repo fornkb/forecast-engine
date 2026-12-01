@@ -388,6 +388,19 @@ class ReviewDigest:
     headline: str
     family_names: dict[str, str]
     outcome: Outcome
+    adjusted: float = 0.0  # AI-adjusted forecast over the horizon (= baseline when unchanged)
+
+    @property
+    def has_adjuster(self) -> bool:
+        return self.run.adjuster_status in ("ran", "reused", "no_findings")
+
+    @property
+    def adjusted_pct(self) -> float:
+        return round(100 * (self.adjusted / self.baseline - 1), 1) if self.baseline else 0.0
+
+    @property
+    def adjusts(self) -> bool:
+        return abs(self.adjusted - self.baseline) > 0.5
 
     @property
     def low_pct(self) -> float:
@@ -422,7 +435,14 @@ def review_digest(run: ReasonRun) -> ReviewDigest:
     result = outcome(run)
     top = max(demand, key=lambda f: max(abs(f.low_pct), abs(f.high_pct)), default=None)
     headline = result.headline
-    if top is not None:
+    standing = [a for a in run.adjustments if "finding_dismissed" not in a.flags]
+    biggest = max(standing, key=lambda a: abs(a.change_pct), default=None)
+    if biggest is not None:
+        headline += (
+            f". Largest AI adjustment: {names.get(biggest.family_id, biggest.family_id)} "
+            f"{biggest.change_pct:+g}% in {biggest.period:%b %Y}"
+        )
+    elif top is not None:
         headline += (
             f". Largest: {finding_title(top)} could move "
             f"{names.get(top.family_id, top.family_id)} {top.low_pct:+g}% to {top.high_pct:+g}% "
@@ -440,6 +460,11 @@ def review_digest(run: ReasonRun) -> ReviewDigest:
         headline=headline,
         family_names=names,
         outcome=result,
+        adjusted=(
+            sum(r.adjusted for r in run.adjusted)
+            if run.adjusted
+            else sum(b.baseline for b in run.bands)
+        ),
     )
 
 
@@ -454,6 +479,7 @@ def family_impact(run: ReasonRun) -> list[dict]:
         base = sum(m.baseline for m in family.months)
         low = sum(m.low if m.low is not None else m.baseline for m in family.months)
         high = sum(m.high if m.high is not None else m.baseline for m in family.months)
+        adjusted = sum(m.adjusted if m.adjusted is not None else m.baseline for m in family.months)
         rows.append(
             {
                 "id": family.family_id,
@@ -464,6 +490,8 @@ def family_impact(run: ReasonRun) -> list[dict]:
                 "high": high,
                 "low_pct": round(100 * (low / base - 1), 1) if base else 0.0,
                 "high_pct": round(100 * (high / base - 1), 1) if base else 0.0,
+                "adjusted": adjusted,
+                "adjusted_pct": round(100 * (adjusted / base - 1), 1) if base else 0.0,
                 "drivers": drivers.get(family.family_id, []),
             }
         )

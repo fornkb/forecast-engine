@@ -20,6 +20,7 @@ from engine.reason.profile import driver_label, profile_path
 from engine.reason.report import render_html, render_markdown, totals
 from engine.reason.run import Options, apply_override, run_onboarding, run_review
 from engine.reason.schemas import Override, ReasoningError, ReasonRun
+from engine.reason.score import score_run
 
 console = Console()
 ClientOption = Annotated[str, typer.Option("--client", "-c", help="Client profile id.")]
@@ -81,6 +82,38 @@ def print_run(run: ReasonRun) -> None:
             f.tier + (" (carried)" if f.carried_from else ""),
         )
     console.print(table)
+    if run.adjuster_status in ("ran", "reused", "no_findings"):
+        names = {f.family_id: f.name for f in run.families}
+        adjusted = Table(
+            "ID", "Family", "Month", "Who", "Model", "AI-adjusted", "Change", "Basis", "Based on",
+            title="AI-adjusted forecast (model forecast -> adjusted)",
+        )  # fmt: skip
+        for a in run.adjustments:
+            off = "finding_dismissed" in a.flags
+            adjusted.add_row(
+                a.adjustment_id,
+                names.get(a.family_id, a.family_id),
+                f"{a.period:%Y-%m}",
+                ", ".join(a.customers) or "all",
+                f"{a.baseline:,.0f}",
+                f"{a.adjusted:,.0f}" + (" (dismissed)" if off else ""),
+                f"{a.change_pct:+g}% ({a.low_pct:+g}..{a.high_pct:+g})",
+                a.basis.replace("_", " "),
+                ", ".join(a.finding_ids),
+            )
+        if run.adjustments:
+            console.print(adjusted)
+        base = sum(r.baseline for r in run.adjusted)
+        after = sum(r.adjusted for r in run.adjusted)
+        change = f"{100 * (after / base - 1):+.1f}%" if base else "–"
+        console.print(
+            f"[bold]AI-adjusted forecast:[/bold] {base:,.0f} -> {after:,.0f} units ({change})"
+            + (f" · {run.adjuster_summary}" if run.adjuster_summary else "")
+        )
+    elif run.adjuster_status in ("failed", "skipped"):
+        console.print(
+            f"[yellow]Adjuster {run.adjuster_status}; the forecast is unadjusted.[/yellow]"
+        )
     result = outcome(run)
     colour = "green" if result.complete else "yellow"
     console.print(f"[bold {colour}]{result.headline}.[/bold {colour}]")
@@ -167,14 +200,82 @@ def register_reason_commands(app: typer.Typer, load: Callable) -> None:
         run = records.load_run(store, reason_id) if reason_id else records.latest_run(store)
         if run is None:
             raise _fail(ReasoningError("No saved reasoning run. Run `engine reason` first."))
+        score = score_run(store, run)
         if as_json:
             typer.echo(run.model_dump_json(indent=2))
         elif not (html or markdown):
             print_run(run)
         if html:
-            _write(html, render_html(run))
+            _write(html, render_html(run, score))
         if markdown:
-            _write(markdown, render_markdown(run))
+            _write(markdown, render_markdown(run, score))
+
+    @app.command("reason-score")
+    def reason_score(
+        client: ClientOption,
+        reason_id: Annotated[
+            str | None, typer.Option("--reason-id", help="Default: latest run.")
+        ] = None,
+        as_json: Annotated[bool, typer.Option("--json")] = False,
+    ) -> None:
+        """Score a saved review against actual sales: model vs rule band vs AI-adjusted."""
+        _, store = load(client)
+        run = records.load_run(store, reason_id) if reason_id else records.latest_run(store)
+        if run is None:
+            raise _fail(ReasoningError("No saved reasoning run. Run `engine reason` first."))
+        score = score_run(store, run)
+        if score is None:
+            raise _fail(
+                ReasoningError(
+                    f"No actual sales yet for {run.months[0]:%b %Y} onwards. Score a review of "
+                    "past months: `engine forecast --cutoff YYYY-MM`, then "
+                    "`engine reason --as-of YYYY-MM-DD`."
+                )
+            )
+        if as_json:
+            typer.echo(json.dumps(score.as_dict(), indent=2, default=str))
+            return
+        names = {f.family_id: f.name for f in run.families}
+        table = Table(
+            "Family", "Month", "Actual", "Model", "Rule band mid", "AI-adjusted", "Closer",
+            title=f"Scored against actual sales · run {run.reason_id}",
+        )  # fmt: skip
+        for row in score.rows:
+            closer = "-"
+            if row.changed:
+                ai, model = row.error("ai"), row.error("model")
+                closer = "AI" if ai < model - 0.5 else ("model" if ai > model + 0.5 else "level")
+            table.add_row(
+                names.get(row.family_id, row.family_id),
+                f"{row.period:%Y-%m}",
+                f"{row.actual:,.0f}",
+                f"{row.model:,.0f}",
+                f"{row.rules:,.0f}",
+                f"{row.ai:,.0f}",
+                closer,
+            )
+        console.print(table)
+
+        def pct(value: float | None) -> str:
+            return "-" if value is None else f"{100 * value:.1f}%"
+
+        better, worse, level = score.closer()
+        console.print(
+            f"WAPE (lower is better): model {pct(score.wape('model'))} · AI-adjusted "
+            f"{pct(score.wape('ai'))} · rule band middle {pct(score.wape('rules'))}"
+        )
+        console.print(
+            f"Months the AI changed: model {pct(score.wape('model', True))} vs AI "
+            f"{pct(score.wape('ai', True))}; AI closer in {better}, further in {worse}, "
+            f"level in {level}"
+        )
+        for warning in score.warnings:
+            console.print(f"[yellow]note:[/yellow] {warning}")
+        if score.missing_months:
+            console.print(
+                "[yellow]no actuals yet:[/yellow] "
+                + ", ".join(f"{m:%Y-%m}" for m in score.missing_months)
+            )
 
     @app.command("reason-adjust")
     def reason_adjust(

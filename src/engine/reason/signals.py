@@ -8,13 +8,15 @@ reasoning per family:
   * weather  changed when a month's temperature or rain anomaly moves a bucket
   * calendar changed when festival months in the horizon change, or when the
              automatic holiday check finds a different set of moving holidays
-  * measured changed when a measured effect moves by a full percent
+  * measured changed when a measured effect moves by a full percent (this includes the
+             automatic reaction of sales to unusual weather in a weather driver's region)
 """
 
 from __future__ import annotations
 
 from datetime import date
 
+from engine.reason import sensitivity
 from engine.reason import store as records
 from engine.reason.connectors import CONNECTORS, NETWORK, Context, ProviderError
 from engine.reason.connectors.scenario import ScenarioPack
@@ -72,9 +74,20 @@ def fingerprint(signals: list[Signal]) -> str:
             )
         elif signal.kind == "calendar":
             parts.append(("calendar", signal.data.get("in_horizon")))
+        elif signal.kind == "indicator":
+            parts.append(("indicator", sorted((signal.data.get("series") or {}).items())))
         elif signal.kind == "measured":
             parts.append(
-                ("measured", signal.data.get("family_id"), round(signal.data.get("uplift_pct", 0)))
+                (
+                    "measured",
+                    signal.data.get("family_id"),
+                    signal.data.get("variable", ""),
+                    round(signal.data.get("uplift_pct", 0)),
+                    sorted(
+                        (month, round(entry.get("pct", 0)))
+                        for month, entry in (signal.data.get("by_month") or {}).items()
+                    ),
+                )
             )
     return digest(sorted(parts, key=str))
 
@@ -158,6 +171,139 @@ def measured_from_params(driver: ResolvedDriver, ctx: Context) -> list[Signal]:
     return signals
 
 
+def _series(entries: list[dict], key: str) -> dict[date, float]:
+    out = {}
+    for entry in entries:
+        value = entry.get(key)
+        if value is None or entry.get("coverage") == "none":
+            continue
+        out[date.fromisoformat(f"{entry['period']}-01")] = float(value)
+    return out
+
+
+MONTH_NAMES = {
+    name: number
+    for number in range(1, 13)
+    for name in (
+        date(2000, number, 1).strftime("%b").lower(),
+        date(2000, number, 1).strftime("%B").lower(),
+    )
+}
+
+
+def driver_months(driver: ResolvedDriver) -> set[int] | None:
+    """The calendar months a driver's mechanism applies to (`months` param), or None = all.
+
+    Accepts numbers or month names: [11, 12, 1, 2], "11,12,1,2", "Nov, Dec, Jan, Feb".
+    """
+    value = driver.params.get("months")
+    if value in (None, "", []):
+        return None
+    items = value if isinstance(value, list) else str(value).split(",")
+    found = set()
+    for item in items:
+        text = str(item).strip().lower()
+        if text.isdigit() and 1 <= int(text) <= 12:
+            found.add(int(text))
+        elif text[:3] in MONTH_NAMES:
+            found.add(MONTH_NAMES[text[:3]])
+    return found or None
+
+
+def _scoped(driver: ResolvedDriver, months: list[date]) -> list[date]:
+    allowed = driver_months(driver)
+    return months if allowed is None else [m for m in months if m.month in allowed]
+
+
+def measured_from_weather(driver: ResolvedDriver, signals: list[Signal], ctx: Context):
+    """How each family's sales reacted to unusual weather in the driver's region, in every
+    past month, applied to the outlook. Both directions: colder and warmer both count."""
+    found = []
+    for signal in signals:
+        if signal.kind != "weather" or not signal.ok or not signal.data.get("history"):
+            continue
+        place = f"{signal.data.get('region_name') or signal.data.get('region')} weather"
+        label = (
+            "observed weather (best-case test)"
+            if signal.data.get("outlook_kind") == "observed"
+            else "outlook"
+        )
+        history = signal.data["history"]
+        outlook = signal.data.get("months", [])
+        for variable in (
+            sensitivity.Variable(
+                key="temp",
+                label="temperature",
+                unit="°C",
+                place=place,
+                history=_series(history, "temp_anomaly_c"),
+                outlook=_series(outlook, "temp_anomaly_c"),
+                outlook_label=label,
+            ),
+            sensitivity.Variable(
+                key="rain",
+                label="rain",
+                unit=" mm",
+                place=place,
+                history=_series(history, "rain_anomaly_mm"),
+                outlook=_series(outlook, "rain_anomaly_mm"),
+                outlook_label=label,
+                step=10.0,
+            ),
+        ):
+            months = _scoped(driver, ctx.months)
+            if not months:
+                continue
+            measured = sensitivity.measure(
+                driver.id, driver.families, ctx.history, variable, months, signal.source_ref
+            )
+            # A variable with no usable reaction anywhere adds noise, not evidence: keep the
+            # temperature check visible (so "checked" is shown), drop an empty rain one.
+            if variable.key == "rain":
+                measured = [m for m in measured if m.data.get("by_month")]
+            found += measured
+    return found
+
+
+def measured_from_indicator(driver: ResolvedDriver, signals: list[Signal], ctx: Context):
+    """How each family's sales reacted to a company indicator running above or below its own
+    trend and season, applied to the indicator's values for the forecast months."""
+    span = sensitivity.history_window(ctx.history)
+    if span is None:
+        return []
+    found = []
+    for signal in signals:
+        if signal.kind != "indicator" or not signal.ok:
+            continue
+        series = {
+            date.fromisoformat(f"{month}-01"): float(value)
+            for month, value in signal.data.get("series", {}).items()
+        }
+        history, ahead = sensitivity.surprises(series, span[1])
+        months = _scoped(driver, ctx.months)
+        if not months:
+            continue
+        step = driver.params.get("step")
+        found += sensitivity.measure(
+            driver.id,
+            driver.families,
+            ctx.history,
+            sensitivity.Variable(
+                key="indicator",
+                label=str(signal.data.get("label") or driver.id),
+                unit=str(signal.data.get("unit") or ""),
+                place=f"company file {signal.data.get('file')}",
+                history=history,
+                outlook={m: v for m, v in ahead.items() if m in months},
+                outlook_label="value ahead",
+                step=float(step) if step else 1.0,
+            ),
+            months,
+            signal.source_ref,
+        )
+    return found
+
+
 def _fetch(
     name: str, driver: ResolvedDriver, ctx: Context, store: EngineStore, cache_hours: int
 ) -> tuple[list[Signal], bool]:
@@ -230,6 +376,8 @@ def collect(
                         )
                     )
             signals += measured_from_params(driver, ctx)
+            signals += measured_from_weather(driver, signals, ctx)
+            signals += measured_from_indicator(driver, signals, ctx)
         old = before.get(driver.id)
         seen_before = set(old.seen_urls) if old else set()
         urls = [a.url for s in signals if s.ok for a in s.articles]

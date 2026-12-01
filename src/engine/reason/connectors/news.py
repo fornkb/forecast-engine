@@ -3,7 +3,11 @@ headlines with publisher and date) or Brave (paid key, with snippets).
 
 Queries are built only from public words in the driver template and profile
 (material names, regions, topics). No customer names or ERP numbers are sent.
-Article URLs are citations; they are never fetched.
+Article URLs are citations; they are read only when `read_articles` is on (reader.py).
+
+A review dated in the past asks each provider for that date's window only, and every
+article published after the review date (or undated) is dropped, so a replay never sees
+later news.
 """
 
 from __future__ import annotations
@@ -15,12 +19,13 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from contextlib import suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from html import unescape
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from engine.reason.connectors.http import HttpRequest, HttpResponse, ProviderError, get_ok, http_get
+from engine.reason.connectors.window import is_past, news_window, published_in_time
 from engine.reason.schemas import Article, Signal
 
 GDELT_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
@@ -112,17 +117,20 @@ def _gdelt(query: str, source, ctx) -> list[Article]:
         terms.append(f"sourcelang:{source.language}")
     if source.source_country:
         terms.append(f"sourcecountry:{source.source_country}")
-    request = HttpRequest(
-        GDELT_URL,
-        {
-            "query": " ".join(terms),
-            "mode": "artlist",
-            "format": "json",
-            "maxrecords": str(min(75, source.max_articles_per_driver * 4)),
-            "timespan": f"{source.lookback_days}d",
-            "sort": "hybridrel",
-        },
-    )
+    params = {
+        "query": " ".join(terms),
+        "mode": "artlist",
+        "format": "json",
+        "maxrecords": str(min(75, source.max_articles_per_driver * 4)),
+        "sort": "hybridrel",
+    }
+    if is_past(ctx.as_of):
+        first, last = news_window(ctx.as_of, source.lookback_days)
+        params["startdatetime"] = f"{first:%Y%m%d}000000"
+        params["enddatetime"] = f"{last:%Y%m%d}235959"
+    else:
+        params["timespan"] = f"{source.lookback_days}d"
+    request = HttpRequest(GDELT_URL, params)
     body = _gdelt_get(ctx, request, source.timeout_seconds).text().strip()
     if not body:
         return []
@@ -165,10 +173,13 @@ def _edition(source, country: str) -> tuple[str, str, str]:
 def _google(query: str, source, ctx, country: str = "") -> list[Article]:
     global _google_last
     hl, gl, ceid = _edition(source, country)
-    request = HttpRequest(
-        GOOGLE_URL,
-        {"q": f"{query} when:{source.lookback_days}d", "hl": hl, "gl": gl, "ceid": ceid},
-    )
+    if is_past(ctx.as_of):
+        first, last = news_window(ctx.as_of, source.lookback_days)
+        # Google's before: is exclusive, so the review day itself is included.
+        window = f"after:{first:%Y-%m-%d} before:{last + timedelta(days=1):%Y-%m-%d}"
+    else:
+        window = f"when:{source.lookback_days}d"
+    request = HttpRequest(GOOGLE_URL, {"q": f"{query} {window}", "hl": hl, "gl": gl, "ceid": ceid})
     if ctx.http is http_get:  # injected transports (tests, replays) need no pacing
         with _google_lock:
             wait = _google_last + GOOGLE_GAP_SECONDS - time.monotonic()
@@ -217,22 +228,30 @@ def _google(query: str, source, ctx, country: str = "") -> list[Article]:
 
 def _search(query: str, source, ctx, country: str = "") -> list[Article]:
     if source.provider == "gdelt":
-        return _gdelt(query, source, ctx)
-    if source.provider == "google":
-        return _google(query, source, ctx, country)
-    return _brave(query, source, ctx)
+        found = _gdelt(query, source, ctx)
+    elif source.provider == "google":
+        found = _google(query, source, ctx, country)
+    else:
+        found = _brave(query, source, ctx)
+    past = is_past(ctx.as_of)
+    return [a for a in found if published_in_time(a.published, ctx.as_of, past)]
 
 
 def _brave(query: str, source, ctx) -> list[Article]:
     token = os.environ.get(source.api_key_env)
     if not token:
         raise ProviderError(f"missing Brave key: set {source.api_key_env}")
+    if is_past(ctx.as_of):
+        first, last = news_window(ctx.as_of, source.lookback_days)
+        freshness = f"{first:%Y-%m-%d}to{last:%Y-%m-%d}"
+    else:
+        freshness = "pm" if source.lookback_days > 7 else "pw"
     request = HttpRequest(
         BRAVE_URL,
         {
             "q": query,
             "count": str(min(50, source.max_articles_per_driver * 3)),
-            "freshness": "pm" if source.lookback_days > 7 else "pw",
+            "freshness": freshness,
             "spellcheck": "false",
         },
         {"X-Subscription-Token": token, "Accept": "application/json"},

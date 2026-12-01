@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import socket
 import webbrowser
+from datetime import date
 from pathlib import Path
 from typing import Annotated
 
@@ -410,6 +411,14 @@ def forecast(
             "--export", "-e", help="Also write every forecast to a .csv or .parquet file."
         ),
     ] = None,
+    cutoff: Annotated[
+        str | None,
+        typer.Option(
+            "--cutoff",
+            help="Forecast as if history ended at this month (YYYY-MM), to replay a past "
+            "decision and score it against what actually sold.",
+        ),
+    ] = None,
 ) -> None:
     """Forecast forward from the end of history using the arbitrated portfolio."""
     if export is not None and export.suffix.lower() not in EXPORT_FORMATS:
@@ -421,6 +430,20 @@ def forecast(
 
     profile, store = _load(client)
     fact, dim = _require_data(store)
+    if cutoff is not None:
+        try:
+            last = date.fromisoformat(f"{cutoff.strip()[:7]}-01")
+        except ValueError:
+            console.print("[red]--cutoff must be a month, YYYY-MM.[/red]")
+            raise typer.Exit(code=1) from None
+        fact = fact.filter(pl.col("period") <= last)
+        if fact.is_empty():
+            console.print(f"[red]No history on or before {cutoff}.[/red]")
+            raise typer.Exit(code=1)
+        console.print(
+            f"[yellow]Replay: history cut at {last:%Y-%m}. Model choice still comes from the "
+            "latest backtest; pass --model for a fully held-out replay.[/yellow]"
+        )
     ctx = ForecastContext(client=profile, series_meta=dim)
 
     selection = None

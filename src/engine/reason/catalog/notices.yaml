@@ -1,0 +1,13 @@
+id: notices
+kind: news
+listed: false
+description: >-
+  Dated company evidence from a CSV file (date, title, text, optional customer and item):
+  distributor notices, confirmed order changes, new or lost listings. Each row is a source
+  the review can quote.
+connectors: [notices]
+required_params: [file]
+mechanism_hint: >-
+  A dated notice from a customer or the sales team can change what specific customers
+  order in specific months, up or down. It is evidence only for the customers, products and
+  months it names.

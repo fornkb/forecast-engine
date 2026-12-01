@@ -106,7 +106,9 @@ class DriverTemplate(StrictModel):
         "climate", "weather", "commodity", "calendar", "policy", "geopolitics", "market", "news"
     ]
     description: str
-    connectors: list[Literal["news", "weather", "enso", "calendar", "scan", "holidays"]]
+    connectors: list[
+        Literal["news", "weather", "enso", "calendar", "scan", "holidays", "indicator", "notices"]
+    ]
     # Unlisted templates still work in existing profiles but are not offered to onboarding.
     listed: bool = True
     news_query: str = ""  # may use {param} placeholders filled from Driver.params
@@ -124,13 +126,16 @@ class Article(StrictModel):
     published: AwareDatetime | None = None
     snippet: str = ""
     country: str = ""
+    # A longer excerpt: the article body read from its page (opt-in), or a company notice's
+    # text. Empty for headline-only sources, and the review is told so.
+    text: str = ""
 
 
 class Signal(StrictModel):
     """One observation for one driver, kept small enough to show the model directly."""
 
     driver_id: str
-    kind: Literal["news", "weather", "enso", "calendar", "measured"]
+    kind: Literal["news", "weather", "enso", "calendar", "measured", "indicator"]
     summary: str
     data: dict = Field(default_factory=dict)
     articles: list[Article] = Field(default_factory=list)
@@ -212,6 +217,25 @@ class ReasoningOut(StrictModel):
     no_change: list[QuietOut]
 
 
+class AdjustChangeOut(StrictModel):
+    """One change to the demand forecast, proposed by the adjuster call."""
+
+    family_id: str
+    month: str  # YYYY-MM, a forecast month
+    customers: list[str]  # empty = the whole family; else only these customers' rows
+    change_pct: float  # the adjusted forecast vs the model's, in percent
+    low_pct: float
+    high_pct: float
+    finding_ids: list[str]  # checked findings this change rests on (F ids)
+    basis: Literal["measured", "sourced", "ai_estimate"]
+    reasoning: str
+
+
+class AdjustOut(StrictModel):
+    summary: str
+    changes: list[AdjustChangeOut]
+
+
 class ParamOut(StrictModel):
     name: str
     value: str
@@ -285,6 +309,41 @@ class Finding(StrictModel):
     cause_region: str = ""
 
 
+Basis = Literal["measured", "sourced", "ai_estimate"]
+
+
+class Adjustment(StrictModel):
+    """A checked change to the demand forecast for one family-month (or some customers)."""
+
+    adjustment_id: str  # J1, J2...
+    family_id: str
+    period: date
+    customers: list[str] = Field(default_factory=list)  # empty = whole family
+    change_pct: float
+    low_pct: float
+    high_pct: float
+    finding_ids: list[str]
+    basis: Basis
+    reasoning: str
+    flags: list[str] = Field(default_factory=list)
+    baseline: float = 0.0  # model forecast of the rows it covers (units)
+    adjusted: float = 0.0  # those rows after the change (units)
+
+
+class AdjustedRow(StrictModel):
+    """One SKU-month: the model's forecast and the AI-adjusted forecast."""
+
+    series_id: str
+    family_id: str
+    customer: str = ""
+    period: date
+    baseline: float
+    adjusted: float
+    low: float
+    high: float
+    adjustment_ids: list[str] = Field(default_factory=list)
+
+
 class Band(StrictModel):
     series_id: str
     family_id: str
@@ -303,6 +362,10 @@ class FamilyMonth(StrictModel):
     last_year: float | None = None
     low: float | None = None
     high: float | None = None
+    # The AI-adjusted forecast (sum of adjusted SKU rows) and its range. None = no adjuster.
+    adjusted: float | None = None
+    adjusted_low: float | None = None
+    adjusted_high: float | None = None
 
 
 class FamilySummary(StrictModel):
@@ -322,7 +385,7 @@ class Usage(StrictModel):
 
 class LLMCall(StrictModel):
     call_id: str
-    stage: Literal["onboard", "onboard_answers", "triage", "reason"]
+    stage: Literal["onboard", "onboard_answers", "triage", "reason", "adjust"]
     provider: str
     model: str
     started_at: AwareDatetime
@@ -369,6 +432,11 @@ class ReasonRun(StrictModel):
     not_assessed: list[str] = Field(default_factory=list)  # "driver_id: reason"
     references: list[Reference] = Field(default_factory=list)
     bands: list[Band] = Field(default_factory=list)
+    # The adjuster's checked changes and the per-SKU adjusted forecast they produce.
+    adjustments: list[Adjustment] = Field(default_factory=list)
+    adjusted: list[AdjustedRow] = Field(default_factory=list)
+    adjuster_summary: str = ""
+    adjuster_status: Literal["ran", "reused", "no_findings", "off", "failed", "skipped"] = "off"
     calls: list[LLMCall] = Field(default_factory=list)
     gaps: list[str] = Field(default_factory=list)
     unassigned_series: int = 0

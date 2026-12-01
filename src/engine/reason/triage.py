@@ -7,6 +7,8 @@ so a quiet month costs nothing here.
 
 from __future__ import annotations
 
+import re
+
 from engine.reason.connectors.news import title_key
 from engine.reason.schemas import Article, TriageOut
 
@@ -21,6 +23,24 @@ SCAN_MECHANISM = (
     "Open search, not tied to a driver: keep only news of a real, new development that could "
     "change this company's demand, supply or input costs."
 )
+
+
+def skip_listings(
+    by_driver: dict[str, list[Article]], patterns: list[str]
+) -> tuple[dict[str, list[Article]], int]:
+    """Drop headlines of report and price-listing pages (not news). Returns (kept, dropped)."""
+    compiled = []
+    for pattern in patterns:
+        try:
+            compiled.append(re.compile(pattern, re.I))
+        except re.error:
+            continue
+    kept, dropped = {}, 0
+    for driver_id, articles in by_driver.items():
+        keep = [a for a in articles if not any(p.search(a.title) for p in compiled)]
+        dropped += len(articles) - len(keep)
+        kept[driver_id] = keep
+    return kept, dropped
 
 
 def prefilter(

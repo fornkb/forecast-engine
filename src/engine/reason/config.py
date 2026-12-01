@@ -65,7 +65,8 @@ class LLMConfig(StrictModel):
 class BudgetConfig(StrictModel):
     """Hard limits that keep a monthly run cheap and predictable."""
 
-    max_calls_per_run: int = Field(default=3, ge=0, le=10)
+    # Typical run: triage (only with many headlines) + review + adjuster.
+    max_calls_per_run: int = Field(default=4, ge=0, le=10)
     # Estimated input tokens per call; bigger packets are trimmed or split.
     max_input_tokens: int = Field(default=20000, ge=2000, le=200000)
     # An AI "judgment" estimate can never move the forecast more than this (percent).
@@ -76,6 +77,23 @@ class BudgetConfig(StrictModel):
     triage_threshold: int = Field(default=12, ge=0, le=200)
     # Articles sent to the reasoning call after triage.
     max_articles: int = Field(default=24, ge=1, le=100)
+
+
+class AdjusterConfig(StrictModel):
+    """The second model call: turns the checked findings into an adjusted demand forecast.
+
+    The model sizes every change itself (from measured reactions, quoted sources or its own
+    knowledge, labelled as such); Python only checks honesty: each change rests on a checked
+    finding for that family and month, goes in that finding's direction, stays within
+    `max_change_pct`, names real customers, and never makes a row negative.
+    """
+
+    enabled: bool = True
+    model: Text | None = None  # defaults to reasoning.llm.model
+    effort: Effort | None = None  # defaults to reasoning.llm.effort
+    max_change_pct: float = Field(default=50.0, gt=0, le=200)
+    history_months: int = Field(default=24, ge=6, le=60)
+    max_customers: int = Field(default=8, ge=0, le=30)  # largest customers listed per family
 
 
 class NewsSource(StrictModel):
@@ -93,6 +111,22 @@ class NewsSource(StrictModel):
     language: str | None = "english"
     api_key_env: EnvName = "BRAVE_SEARCH_API_KEY"
     timeout_seconds: float = Field(default=20, gt=0, le=60)
+    # Read the body of the articles kept for the review (publisher links only; Google News
+    # links cannot be read). Off by default: a publisher's terms apply to its pages.
+    read_articles: bool = False
+    max_read_articles: int = Field(default=12, ge=1, le=40)
+    # Headlines that describe a listing or report page, not news (market-size reports,
+    # price-data portals). Dropped before triage. Case-insensitive regular expressions.
+    skip_titles: list[str] = Field(
+        default_factory=lambda: [
+            r"\bmarket (size|share|outlook|overview|report|analysis|forecast|statistics|trends?)\b",
+            r"\b(industry|market|growth) report\b",
+            r"\[20\d\d\]",
+            r"\bprice trends?\b.*\|",
+            r"\bexport data\b",
+            r"\bcagr\b",
+        ]
+    )
 
 
 class WeatherSource(StrictModel):
@@ -102,6 +136,10 @@ class WeatherSource(StrictModel):
     api_key_env: EnvName = "OPEN_METEO_API_KEY"
     normal_years: int = Field(default=10, ge=3, le=30)
     timeout_seconds: float = Field(default=30, gt=0, le=120)
+    # A review dated in the past has no saved seasonal outlook. "none" leaves it out;
+    # "observed" uses the weather that actually happened instead: a best-case test that
+    # shows what a perfect outlook would have been worth, always labelled as such.
+    past_outlook: Literal["none", "observed"] = "none"
 
 
 class SourcesConfig(StrictModel):
@@ -125,6 +163,7 @@ class ReasoningConfig(StrictModel):
     profile: Path | None = None
     llm: LLMConfig = Field(default_factory=LLMConfig)
     budget: BudgetConfig = Field(default_factory=BudgetConfig)
+    adjuster: AdjusterConfig = Field(default_factory=AdjusterConfig)
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
     # How many months of the saved forecast each review checks, from the first: 1 = next
     # month, 3 = next quarter. Empty = every month the forecast covers.

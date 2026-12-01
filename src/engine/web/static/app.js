@@ -125,6 +125,9 @@
       if ("actual" in point) tip.appendChild(row("Actual", fmt(point.actual), ""));
       if ("forecast" in point) {
         tip.appendChild(row("Forecast", fmt(point.forecast), "forecast"));
+        if (point.adjusted !== undefined && point.adjusted !== null) {
+          tip.appendChild(row("AI-adjusted", fmt(point.adjusted), "adjusted"));
+        }
         tip.appendChild(row(data.band, fmt(point.low) + " – " + fmt(point.high), bandKey));
         if (point.p10 !== undefined && point.p10 !== null) {
           tip.appendChild(row("Model p10–p90", fmt(point.p10) + " – " + fmt(point.p90), "p"));

@@ -56,6 +56,7 @@ from engine.reason.run import (
     run_review,
 )
 from engine.reason.schemas import Driver, Override, ReasoningError, ReasonRun
+from engine.reason.score import score_run
 from engine.web import insights
 from engine.web.charts import BAND_LABEL, compact, sparkline, trend_chart
 from engine.web.icons import icon
@@ -523,6 +524,7 @@ def create_app(
             decisions=decisions,
             digest=insights.review_digest(run),
             impact=insights.family_impact(run),
+            score=score_run(store, run),
             **_run_view(run, regions),
         )
 
@@ -651,24 +653,29 @@ def create_app(
 
     @app.get("/c/{client_id}/runs/{reason_id}/download/{fmt}")
     def download(client_id: str, reason_id: str, fmt: str):
-        _, _, run = load_run(client_id, reason_id)
+        _, store, run = load_run(client_id, reason_id)
         name = f"{client_id}_{reason_id}"
         if fmt == "html":
-            body, media = render_html(run), "text/html"
+            body, media = render_html(run, score_run(store, run)), "text/html"
         elif fmt == "md":
-            body, media = render_markdown(run), "text/markdown"
+            body, media = render_markdown(run, score_run(store, run)), "text/markdown"
         elif fmt == "json":
             body, media = run.model_dump_json(indent=2), "application/json"
         elif fmt == "csv":
             buffer = io.StringIO()
             writer = csv.writer(buffer)
+            adjusted = {(r.series_id, r.period): r for r in run.adjusted}
             writer.writerow(
-                ["series_id", "family_id", "period", "baseline", "low", "high", "findings"]
-            )
+                ["series_id", "family_id", "period", "baseline", "low", "high", "findings",
+                 "ai_adjusted", "ai_low", "ai_high", "adjustments"]
+            )  # fmt: skip
             for b in run.bands:
+                a = adjusted.get((b.series_id, b.period))
                 writer.writerow(
                     [b.series_id, b.family_id, b.period, round(b.baseline, 2), round(b.low, 2),
-                     round(b.high, 2), " ".join(b.finding_ids)]
+                     round(b.high, 2), " ".join(b.finding_ids),
+                     a.adjusted if a else "", a.low if a else "", a.high if a else "",
+                     " ".join(a.adjustment_ids) if a else ""]
                 )  # fmt: skip
             body, media = buffer.getvalue(), "text/csv"
         else:
@@ -857,19 +864,35 @@ def _run_view(run: ReasonRun, regions=None) -> dict:
             entries = touching.setdefault(row.finding.family_id, [])
             if group not in entries:
                 entries.append(group)
+    has_adjuster = run.adjuster_status in ("ran", "reused", "no_findings")
+    standing = [a for a in run.adjustments if "finding_dismissed" not in a.flags]
+    adjusted_families = {a.family_id for a in standing}
     families = [
         {
             "summary": family,
-            "chart": trend_chart(family.history, family.months, "whatif", family.name),
+            "chart": trend_chart(
+                family.history,
+                family.months,
+                "adjusted" if has_adjuster else "whatif",
+                family.name,
+            ),
             "findings": by_family.get(family.family_id, []),
             "causes": touching.get(family.family_id, []),
-            "moved": any(active(f) for f in by_family.get(family.family_id, [])),
+            "moved": (
+                family.family_id in adjusted_families
+                if has_adjuster
+                else any(active(f) for f in by_family.get(family.family_id, []))
+            ),
+            "adjustments": [a for a in run.adjustments if a.family_id == family.family_id],
         }
         for family in run.families
     ]
     return {
         "run": run,
         "families": families,
+        "has_adjuster": has_adjuster,
+        "adjustments": run.adjustments,
+        "family_names": {f.family_id: f.name for f in run.families},
         "changes": [g for g in causes if g.section == "changes"],
         "signals": [g for g in causes if g.section == "signals"],
         "settled": [g for g in causes if g.section == "settled"],

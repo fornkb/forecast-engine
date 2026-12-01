@@ -24,6 +24,7 @@ KIND_LABEL = {
     "enso": "NOAA ENSO status",
     "calendar": "holiday calendar",
     "measured": "sales history",
+    "indicator": "company indicator file",
 }
 
 

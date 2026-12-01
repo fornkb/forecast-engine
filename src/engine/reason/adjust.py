@@ -63,6 +63,91 @@ def _quoted(quote: str, keys: list[str], references: dict[str, Reference]) -> bo
     )
 
 
+def _check_reaction(reactions, when, low, high, up, flags):
+    """A measured reaction to an outside number (weather, an indicator) has its own size and
+    sign in each month: keep only the months it supports in this direction, near its size."""
+    allowed = {
+        month
+        for m in reactions
+        for value in m.get("months", [])
+        if (month := _month(value)) and (m["by_month"][value]["pct"] > 0) == up
+    }
+    kept = [month for month in when if month in allowed]
+    if not kept:
+        flags.append("measured_reaction_does_not_support_these_months")
+        return when, low, high, "", "judgment"
+    if len(kept) < len(when):
+        flags.append("months_limited_to_measure")
+    sizes = [
+        abs(m["by_month"][value]["pct"])
+        for m in reactions
+        for value in m.get("months", [])
+        if _month(value) in kept
+    ]
+    limit = max(1.0, 1.5 * max(sizes))
+    if max(abs(low), abs(high)) > limit:
+        low, high = max(low, -limit), min(high, limit)
+        flags.append(f"capped_to_measured_{limit:g}pct")
+    directed = (max(low, 0.0), max(high, 0.0)) if up else (min(low, 0.0), min(high, 0.0))
+    if directed != (low, high):
+        low, high = directed
+        flags.append("range_kept_to_measured_direction")
+    basis = "measured:" + "|".join(
+        sorted(
+            f"{m['family_id']}:{m.get('variable', 'reaction')}:"
+            + ",".join(v for v in m.get("months", []) if _month(v) in kept)
+            for m in reactions
+        )
+    )
+    return kept, low, high, basis, "measured"
+
+
+def _check_effect(match, when, low, high, up, flags):
+    """A measured past effect (analog months, a holiday that moved)."""
+    # A measure with a fixed sign and months (a holiday that moved) supports only that
+    # direction, and only in those months.
+    if any(m.get("signed") for m in match):
+        same = [m for m in match if not m.get("signed") or (m["uplift_pct"] > 0) == up]
+        if len(same) < len(match):
+            flags.append("opposite_measure_ignored")
+        match = same
+    dated = [m for m in match if m.get("months")]
+    if dated:
+        allowed = {month for m in dated for value in m["months"] if (month := _month(value))}
+        if set(when) & allowed:
+            if not set(when) <= allowed:
+                when = [month for month in when if month in allowed]
+                flags.append("months_limited_to_measure")
+            match = dated
+        else:
+            match = [m for m in match if not m.get("months")]
+    if not match:
+        flags.append("measured_without_matching_measure_downgraded")
+        return when, low, high, "", "judgment"
+    basis = "measured:" + "|".join(
+        sorted(
+            f"{m['family_id']}:{','.join(m.get('periods') or [str(m['uplift_pct'])])}"
+            for m in match
+        )
+    )
+    limit = max(1.0, 1.5 * max(abs(m["uplift_pct"]) for m in match))
+    noise = not any(m.get("significant", True) for m in match)
+    # (the cap still applies after a noise downgrade: the history is the only size we have)
+    if max(abs(low), abs(high)) > limit:
+        low, high = max(low, -limit), min(high, limit)
+        flags.append(f"capped_to_measured_{limit:g}pct")
+    if all(m.get("signed") for m in match):
+        kept = (max(low, 0.0), max(high, 0.0)) if up else (min(low, 0.0), min(high, 0.0))
+        if kept != (low, high):
+            low, high = kept
+            flags.append("range_kept_to_measured_direction")
+    if noise:
+        # Inside ordinary month-to-month noise: real history, but no reliable size.
+        flags.append("measured_effect_within_noise")
+        return when, low, high, basis, "judgment"
+    return when, low, high, basis, "measured"
+
+
 def _validate(
     raw,
     driver_id: str,
@@ -95,48 +180,10 @@ def _validate(
             for key in cited
             if key in measured and measured[key].get("family_id") == raw.family_id
         ]
-        # A measure with a fixed sign and months (a holiday that moved) supports only that
-        # direction, and only in those months.
         up = raw.direction == "up" or (raw.direction != "down" and low + high >= 0)
-        if any(m.get("signed") for m in match):
-            same = [m for m in match if not m.get("signed") or (m["uplift_pct"] > 0) == up]
-            if len(same) < len(match):
-                flags.append("opposite_measure_ignored")
-            match = same
-        dated = [m for m in match if m.get("months")]
-        if dated:
-            allowed = {month for m in dated for value in m["months"] if (month := _month(value))}
-            if set(when) & allowed:
-                if not set(when) <= allowed:
-                    when = [month for month in when if month in allowed]
-                    flags.append("months_limited_to_measure")
-                match = dated
-            else:
-                match = [m for m in match if not m.get("months")]
-        if not match:
-            tier = "judgment"
-            flags.append("measured_without_matching_measure_downgraded")
-        else:
-            basis = "measured:" + "|".join(
-                sorted(
-                    f"{m['family_id']}:{','.join(m.get('periods') or [str(m['uplift_pct'])])}"
-                    for m in match
-                )
-            )
-            if not any(m.get("significant", True) for m in match):
-                # Inside ordinary month-to-month noise: real history, but no reliable size.
-                tier = "judgment"
-                flags.append("measured_effect_within_noise")
-            limit = max(1.0, 1.5 * max(abs(m["uplift_pct"]) for m in match))
-            # (still applies after a noise downgrade: the history is the only size we have)
-            if max(abs(low), abs(high)) > limit:
-                low, high = max(low, -limit), min(high, limit)
-                flags.append(f"capped_to_measured_{limit:g}pct")
-            if all(m.get("signed") for m in match):
-                kept = (max(low, 0.0), max(high, 0.0)) if up else (min(low, 0.0), min(high, 0.0))
-                if kept != (low, high):
-                    low, high = kept
-                    flags.append("range_kept_to_measured_direction")
+        reactions = [m for m in match if m.get("by_month")]
+        check_measure = _check_reaction if reactions else _check_effect
+        when, low, high, basis, tier = check_measure(reactions or match, when, low, high, up, flags)
     if tier == "judgment" and max(abs(low), abs(high)) > cap:
         low, high = max(low, -cap), min(high, cap)
         flags.append(f"judgment_capped_{cap:g}pct")
@@ -145,7 +192,11 @@ def _validate(
             flags.append("no_quantity_change")
         low = high = 0.0
     if not cited:
+        # No source this run can show = no number: the finding stays visible, unsized.
         flags.append("no_valid_citation")
+        if low or high:
+            flags.append("no_quantity_change")
+        low = high = 0.0
     return Finding(
         finding_id="",
         driver_id=driver_id,

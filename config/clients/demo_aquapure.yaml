@@ -90,7 +90,7 @@ reasoning:
       gpt-6-luna: {input_per_m: 0.1, output_per_m: 0.5}
     recordings_dir: data/demo/recordings/demo_aquapure
   budget:
-    max_calls_per_run: 3
+    max_calls_per_run: 4 # triage (only with many headlines) + review + adjuster
     max_input_tokens: 20000
     max_judgment_pct: 10
   sources:

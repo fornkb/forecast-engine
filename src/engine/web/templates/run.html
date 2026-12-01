@@ -42,12 +42,21 @@
 {% if run.scenario %}<div class="note warn">{{ icon('info') }}<span><b>Scenario data.</b> {{ run.scenario }}. The signals are illustrative, prepared for a demonstration, not live news.</span></div>{% endif %}
 
 <div class="kpis">
+  {% if digest.has_adjuster %}
+  <div class="kpi accent">
+    <div class="label">{{ icon('reviews') }} AI-adjusted forecast, total</div>
+    {% if digest.adjusts %}<div class="value range-val">{{ '%+.1f'|format(digest.adjusted_pct) }}%</div>
+    <div class="foot-note">{{ digest.baseline|compact }} → {{ digest.adjusted|compact }} units over {{ run.months|length }} months</div>
+    {% else %}<div class="value">No change</div><div class="foot-note">The model's forecast stands</div>{% endif %}
+  </div>
+  {% else %}
   <div class="kpi accent">
     <div class="label">{{ icon('reviews') }} What-if range, total</div>
     {% if digest.moves %}<div class="value range-val">{{ '%+.1f'|format(digest.low_pct) }}% <small>to</small> {{ '%+.1f'|format(digest.high_pct) }}%</div>
     <div class="foot-note">{{ digest.low|compact }} – {{ digest.high|compact }} vs {{ digest.baseline|compact }} units</div>
     {% else %}<div class="value">No change</div><div class="foot-note">Forecast stands as it is</div>{% endif %}
   </div>
+  {% endif %}
   <div class="kpi">
     <div class="label">{{ icon('forecast') }} Changes to the forecast</div>
     <div class="value">{{ result.changes }}</div>
@@ -65,6 +74,34 @@
   </div>
 </div>
 
+{% if has_adjuster %}
+<section class="card flush" id="adjusted">
+  <div class="card-head"><div><h2>Adjusted forecast: what the AI changed and why</h2>
+    <div class="sub">The model forecasts from past sales only. These changes come from outside surprises it cannot see. The AI sized each one; Python checked that every change rests on a checked finding, goes its way and stays within limits.</div></div></div>
+  {% if run.adjuster_summary %}<p class="summary-text" style="margin:10px 16px 0">{{ run.adjuster_summary }}</p>{% endif %}
+  {% if adjustments %}
+  <div class="table-wrap" style="margin-top:12px">
+  <table class="table adj-table">
+    <thead><tr><th>Family · month</th><th class="r">Model forecast</th><th class="r">AI-adjusted</th><th class="r">Change</th><th>Basis</th><th>Why</th><th>Based on</th></tr></thead>
+    <tbody>
+    {% for a in adjustments %}{% set off = 'finding_dismissed' in a.flags %}
+      <tr{% if off %} class="muted"{% endif %}>
+        <td><span class="cell-title">{{ family_names.get(a.family_id, a.family_id) }}</span><span class="cell-sub">{{ a.period|month }}{% if a.customers %} · {{ a.customers|join(', ') }}{% else %} · whole family{% endif %}</span></td>
+        <td class="r">{{ a.baseline|num }}</td>
+        <td class="r strong">{% if off %}<s>{{ a.adjusted|num }}</s>{% else %}{{ a.adjusted|num }}{% endif %}</td>
+        <td class="r"><span class="range">{{ '%+.1f'|format(a.change_pct) }}%</span><span class="cell-sub">{{ '%+.1f'|format(a.low_pct) }}% to {{ '%+.1f'|format(a.high_pct) }}%</span></td>
+        <td><span class="basis {{ a.basis }}">{{ {'measured': 'Measured in your sales', 'sourced': 'Quoted source', 'ai_estimate': 'AI estimate'}[a.basis] }}</span></td>
+        <td class="small why">{{ a.reasoning }}{% if off %} <i>(finding dismissed)</i>{% endif %}{% if a.flags|reject('equalto', 'finding_dismissed')|list %}<div class="muted">checks: {{ a.flags|reject('equalto', 'finding_dismissed')|join(', ') }}</div>{% endif %}</td>
+        <td class="small">{% for fid in a.finding_ids %}<a href="#{{ fid }}">{{ fid }}</a>{{ ', ' if not loop.last }}{% endfor %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}<p class="small muted" style="margin:10px 16px 14px">{% if run.adjuster_status == 'no_findings' %}No finding this month gives a reason to change a demand forecast.{% else %}The AI found no change worth making.{% endif %}</p>{% endif %}
+</section>
+{% endif %}
+
 {% if changes %}
 <section class="card" id="changes">
   <div class="card-head">
@@ -80,12 +117,13 @@
   <div class="card-head"><div><h2>Impact by product family</h2><div class="sub">Next {{ run.months|length }} months. The what-if band is the forecast if the stated conditions hold; it is not a probability.</div></div></div>
   <div class="table-wrap" style="margin-top:12px">
   <table class="table">
-    <thead><tr><th>Family</th><th class="r">Forecast</th><th class="r">What-if band</th><th class="r">Range</th><th>Causes</th><th></th></tr></thead>
+    <thead><tr><th>Family</th><th class="r">Forecast</th>{% if has_adjuster %}<th class="r">AI-adjusted</th>{% endif %}<th class="r">What-if band</th><th class="r">Range</th><th>Causes</th><th></th></tr></thead>
     <tbody>
     {% for fam in families %}{% set i = impact[loop.index0] %}
       <tr>
         <td><span class="cell-title">{{ i.name }}</span><span class="cell-sub">{{ i.series }} SKUs</span></td>
         <td class="r strong">{{ i.baseline|num }}</td>
+        {% if has_adjuster %}<td class="r strong">{{ i.adjusted|num }}{% if i.adjusted_pct %} <span class="cell-sub">{{ '%+.1f'|format(i.adjusted_pct) }}%</span>{% endif %}</td>{% endif %}
         <td class="r">{{ i.low|num }} – {{ i.high|num }}</td>
         <td class="r">{% if i.low_pct or i.high_pct %}<span class="range">{{ '%+.1f'|format(i.low_pct) }}% to {{ '%+.1f'|format(i.high_pct) }}%</span>{% else %}<span class="muted">no change</span>{% endif %}</td>
         <td class="small">{% for g in fam.causes %}<a href="#{{ g.key }}">{{ g.title }}</a>{{ ', ' if not loop.last }}{% else %}–{% endfor %}</td>
@@ -103,12 +141,13 @@
     <summary><span class="small muted">Month by month</span></summary>
     <div class="table-wrap">
     <table class="table">
-      <thead><tr><th>Month</th><th class="r">Same month last year</th><th class="r">Forecast</th><th class="r">Model range (p10–p90)</th><th class="r">What-if band</th></tr></thead>
+      <thead><tr><th>Month</th><th class="r">Same month last year</th><th class="r">Forecast</th><th class="r">Model range (p10–p90)</th>{% if has_adjuster %}<th class="r">AI-adjusted</th><th class="r">AI range</th>{% endif %}<th class="r">What-if band</th></tr></thead>
       <tbody>
       {% for mo in f.months %}
         <tr><td class="strong">{{ mo.period|month }}</td><td class="r">{{ mo.last_year|num }}</td><td class="r">{{ mo.baseline|num }}</td>
           <td class="r">{% if mo.p10 is not none %}{{ mo.p10|num }} – {{ mo.p90|num }}{% else %}–{% endif %}</td>
-          <td class="r strong">{{ mo.low|num }} – {{ mo.high|num }}</td></tr>
+          {% if has_adjuster %}<td class="r strong">{{ mo.adjusted|num }}</td><td class="r">{{ mo.adjusted_low|num }} – {{ mo.adjusted_high|num }}</td>{% endif %}
+          <td class="r{{ '' if has_adjuster else ' strong' }}">{{ mo.low|num }} – {{ mo.high|num }}</td></tr>
       {% endfor %}
       </tbody>
     </table>
@@ -121,8 +160,13 @@
 <section class="card" id="fam-{{ f.family_id }}">
   <div class="family-head">
     <div><h2>{{ f.name }}</h2><div class="sub small muted">{{ f.series_count }} SKUs</div></div>
+    {% if has_adjuster %}
+    <div class="legend" aria-hidden="true"><span><i class="key"></i>Actual</span><span><i class="key forecast"></i>Model forecast</span><span><i class="key adjusted"></i>AI-adjusted</span><span><i class="key adjband"></i>AI range</span>
+      <span class="pill good">Adjusted</span></div>
+    {% else %}
     <div class="legend" aria-hidden="true"><span><i class="key"></i>Actual</span><span><i class="key forecast"></i>Forecast</span><span><i class="key whatif"></i>What-if band</span>
       <span class="pill good">Band applied</span></div>
+    {% endif %}
   </div>
   {{ family_body(fam) }}
 </section>
@@ -163,6 +207,31 @@
     </details>
   {% endfor %}
   </div>
+</section>
+{% endif %}
+
+{% if score and score.rows %}{% set closer = score.closer() %}
+{% macro pct(v) %}{{ '–' if v is none else '%.1f%%'|format(100 * v) }}{% endmacro %}
+<section class="card flush" id="score">
+  <div class="card-head"><div><h2>Scored against actual sales</h2><div class="sub">These months have already happened. Error is WAPE: total absolute miss as a share of actual sales; lower is better.</div></div></div>
+  <div class="kpis" style="margin:12px 16px">
+    <div class="kpi"><div class="label">Model forecast error</div><div class="value">{{ pct(score.wape('model')) }}</div><div class="foot-note">sales history only</div></div>
+    <div class="kpi accent"><div class="label">AI-adjusted error</div><div class="value">{{ pct(score.wape('ai')) }}</div><div class="foot-note">changed months: {{ pct(score.wape('model', true)) }} → {{ pct(score.wape('ai', true)) }}</div></div>
+    <div class="kpi"><div class="label">Rule band (middle) error</div><div class="value">{{ pct(score.wape('rules')) }}</div><div class="foot-note">the earlier method</div></div>
+    <div class="kpi"><div class="label">Changed months</div><div class="value">{{ closer[0] }} / {{ closer[1] }}</div><div class="foot-note">AI closer / further{% if closer[2] %} · {{ closer[2] }} level{% endif %}</div></div>
+  </div>
+  <div class="table-wrap">
+  <table class="table">
+    <thead><tr><th>Family · month</th><th class="r">Actual</th><th class="r">Model</th><th class="r">Rule band middle</th><th class="r">AI-adjusted</th><th></th></tr></thead>
+    <tbody>
+    {% for r in score.rows %}{% set ai, model = r.error('ai'), r.error('model') %}
+      <tr><td>{{ family_names.get(r.family_id, r.family_id) }} · {{ r.period|month }}</td><td class="r strong">{{ r.actual|num }}</td><td class="r">{{ r.model|num }}</td><td class="r">{{ r.rules|num }}</td><td class="r strong">{{ r.ai|num }}</td>
+        <td class="small">{% if r.changed %}{% if ai < model - 0.5 %}<span class="up">AI closer</span>{% elif ai > model + 0.5 %}<span class="down">model closer</span>{% else %}level{% endif %}{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% if score.warnings or score.missing_months %}<ul class="plain small muted" style="margin:8px 16px 14px">{% for w in score.warnings %}<li>{{ w }}</li>{% endfor %}{% if score.missing_months %}<li>No actual sales yet for {% for m in score.missing_months %}{{ m|month }}{{ ', ' if not loop.last }}{% endfor %}.</li>{% endif %}</ul>{% endif %}
 </section>
 {% endif %}
 

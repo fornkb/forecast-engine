@@ -1,8 +1,12 @@
 id: seasonal_weather
 kind: weather
-description: Monthly temperature and rainfall outlook for a region versus its 10-year normal (Open-Meteo, ECMWF SEAS5).
+description: >-
+  Monthly temperature and rainfall outlook for a region versus its 10-year normal (Open-Meteo,
+  ECMWF SEAS5). Python also measures how each listed family's sales reacted to unusually hot,
+  cold, wet or dry months in that region in the past, and applies that to the outlook.
 connectors: [weather]
 required_params: [region]
 mechanism_hint: >-
-  Months that are unusually hot, cold, wet or dry compared with normal can change demand,
-  production or logistics. Regional model output, not bias-corrected.
+  Months that are unusually hot, cold, wet or dry compared with normal can raise or lower
+  demand, production or logistics; both directions count. The normal seasonal pattern is
+  already in the forecast. Regional model output, not bias-corrected.

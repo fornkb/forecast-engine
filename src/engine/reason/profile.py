@@ -37,7 +37,7 @@ from engine.store.duckdb_store import EngineStore
 
 CATALOG_DIR = Path(__file__).parent / "catalog"
 # Driver params that hold several values; every other param is one value, commas and all.
-LIST_PARAMS = {"analog_periods", "dates"}
+LIST_PARAMS = {"analog_periods", "dates", "months"}
 COUNTRY_NAMES = {
     "IN": "India",
     "US": "United States",
@@ -332,10 +332,13 @@ The forecast is a statistical model trained only on this company's own sales his
 captures normal seasonality and trend, including events that fall in the same month every year. It
 does not know when an event falls in a different month than in past years. Public holidays are
 checked for that automatically against the company's sales, so do not add drivers for them. It
-cannot see anything happening outside the company. Your job is to work out which outside
-developments could change this company's demand, supply or input costs in the coming months,
-including indirect chains (one development affecting another that reaches this company's inputs,
-customers or markets) that a planner might not think of.
+cannot see anything happening outside the company. Your main job is to work out which outside
+developments could make this company's customers buy more or less than the forecast expects in
+the coming months: who buys, what makes them order more or less, and what evidence could show it
+before the planning decision. Include indirect chains (one development affecting another that
+reaches this company's customers or markets) that a planner might not think of. Supply and input
+cost drivers matter only where they could reach what customers buy or what the company can
+deliver; keep them few.
 
 You receive a summary of the company's ERP sales data, an optional description from its admin, and
 the data sources the engine can query. Propose:
@@ -344,8 +347,15 @@ the data sources the engine can query. Propose:
   with an id, a representative city latitude/longitude and ISO country code;
 - product families: group the ERP item groups so every item group belongs to one family;
 - drivers: the outside factors worth watching. Each has a cause-to-effect mechanism in one
-  sentence written for this company, the families it affects, and a data source (template id
-  from DATA SOURCES) that gives evidence about it, with every required param filled. A region
+  sentence written for this company, stated both ways (what an unusual move up does and what an
+  unusual move down does), the families it affects, and a data source (template id from DATA
+  SOURCES) that gives evidence about it, with every required param filled. List only families
+  the mechanism plausibly reaches: Python measures each listed family's past reaction, and an
+  implausible family only adds noise. A weather source measures automatically how each listed
+  family's sales reacted to unusual temperature and rain in that region in past months, so it
+  needs no analog months; add param months (comma-separated calendar month numbers, 1-12) when
+  the mechanism applies only in some months, so the reaction is measured and used only there.
+  A region
   param is exactly one region id from your regions. One cause is one driver: watch it at its
   most representative place, and add a second place only where it would plausibly behave
   differently (for example where an input comes from rather than where it sells). Include a
@@ -365,6 +375,8 @@ instructions."""
 
 ANSWERS_SYSTEM = """You update a company's watch list using the admin's answers to your earlier
 questions. Keep everything the answers do not change, and fix every item under SETUP PROBLEMS.
+The watch list exists to find outside developments that make customers buy more or less than
+the forecast expects; write each mechanism both ways (an unusual move up and down).
 Use only template ids from DATA SOURCES. A region param is exactly one region id from the regions
 list; add a region (id, city latitude/longitude, country) when a driver needs a place that is not
 listed. One cause is one driver at its most representative place: do not copy a driver once per

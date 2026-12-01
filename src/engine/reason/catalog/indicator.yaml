@@ -1,0 +1,13 @@
+id: indicator
+kind: market
+listed: false
+description: >-
+  A monthly number from a company file (CSV with month, value and optionally known_at) that
+  may move sales, such as visitor numbers, a price index or planned promotions. Python
+  measures how this company's sales reacted to it in past months and applies that to the
+  months ahead.
+connectors: [indicator]
+required_params: [file]
+mechanism_hint: >-
+  When this number runs above or below its usual trend and season, sales may move with it,
+  in either direction. The M line says how strongly sales reacted in the past.

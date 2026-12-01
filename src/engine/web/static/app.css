@@ -35,6 +35,8 @@
   --series-actual: #657b96;
   --series-forecast: #595cc0;
   --band-whatif: #c9ebe3;
+  --series-adjusted: #0e8a66;
+  --band-adjusted: #cdeee2;
   --band-model: #e3e5fc;
   --future: #f5f6fe;
   --shadow: 0 1px 2px rgba(30, 44, 67, 0.04);
@@ -266,6 +268,8 @@ ul.plain li { margin: 4px 0; }
 .key.whatif, .key.model { height: 10px; border: 0; border-radius: 3px; }
 .key.whatif { background: var(--band-whatif); }
 .key.model { background: var(--band-model); }
+.key.adjusted { border-top: 2.5px solid var(--series-adjusted); }
+.key.adjband { height: 10px; border: 0; border-radius: 3px; background: var(--band-adjusted); }
 .key.p { border-top: 2px dotted var(--muted); }
 .chart { position: relative; margin: 8px 0 0; }
 .chart svg { width: 100%; height: auto; display: block; overflow: visible; }
@@ -275,6 +279,14 @@ ul.plain li { margin: 4px 0; }
 .chart .future-label { fill: var(--accent); font-weight: 600; }
 .chart .band.whatif { fill: var(--band-whatif); }
 .chart .band.model { fill: var(--band-model); }
+.chart .band.adjusted { fill: var(--band-adjusted); }
+.chart .adjusted { stroke: var(--series-adjusted); stroke-width: 2.6; }
+.chart .adjusted-dot { stroke: var(--series-adjusted); }
+.adj-table td.why { max-width: 420px; }
+.basis { font-size: 12px; border-radius: 999px; padding: 2px 8px; background: #eef2f7; white-space: nowrap; }
+.basis.measured { background: #dcf3ea; color: #0b6b50; }
+.basis.sourced { background: #e3e9ff; color: #303682; }
+.basis.ai_estimate { background: #fff1d6; color: #8a5a00; }
 .chart polyline { fill: none; stroke-width: 2.2; stroke-linejoin: round; stroke-linecap: round; }
 .chart .actual { stroke: var(--series-actual); }
 .chart .forecast { stroke: var(--series-forecast); stroke-width: 2.6; stroke-dasharray: 6 4; }

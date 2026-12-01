@@ -20,7 +20,7 @@ from engine.config.schema import ClientProfile
 from engine.reason import store as records
 from engine.reason.config import ModelRates
 from engine.reason.llm.base import LLMError, LLMResult, request_hash
-from engine.reason.schemas import ReasoningOut, TriageOut, Usage
+from engine.reason.schemas import AdjustOut, ReasoningOut, TriageOut, Usage
 from engine.store.duckdb_store import EngineStore
 from engine.web.services import Workspace
 
@@ -122,6 +122,41 @@ def sample_answer(prompt: str) -> ReasoningOut:
     )
 
 
+FINDING = re.compile(
+    r"^(F\d+) \| [^|]+ \| (\w+) \| (\w+) \| ([^|]+) \| "
+    r"proposed ([+-]?[\d.]+)%\.\.([+-]?[\d.]+)% \| tier (\w+)",
+    re.M,
+)
+
+
+def sample_adjustment(prompt: str) -> AdjustOut:
+    """Sample adjuster answers: the middle of each finding's proposed range, labelled."""
+    changes = []
+    for fid, family, _direction, months, low, high, tier in FINDING.findall(prompt):
+        low, high = float(low), float(high)
+        for month in MONTHS.findall(months):
+            changes.append(
+                {
+                    "family_id": family,
+                    "month": month,
+                    "customers": [],
+                    "change_pct": round((low + high) / 2, 1),
+                    "low_pct": low,
+                    "high_pct": high,
+                    "finding_ids": [fid],
+                    "basis": "measured" if tier == "measured" else "ai_estimate",
+                    "reasoning": f"[Sample answer] The middle of {fid}'s proposed range.",
+                }
+            )
+    return AdjustOut.model_validate(
+        {
+            "summary": "[Sample answers written by a script in preview mode, not by an AI "
+            "model.] They show how the adjusted forecast appears.",
+            "changes": changes,
+        }
+    )
+
+
 class SampleModel:
     provider = "replay"
 
@@ -133,6 +168,8 @@ class SampleModel:
             )
         elif schema is ReasoningOut:
             data = sample_answer(prompt)
+        elif schema is AdjustOut:
+            data = sample_adjustment(prompt)
         else:
             raise LLMError("preview_only: drafting a profile needs a real model")
         return LLMResult(

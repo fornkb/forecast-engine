@@ -13,7 +13,8 @@ from engine.reason.adjust import active
 from engine.reason.causes import holiday_names
 from engine.reason.outcome import outcome
 from engine.reason.profile import CALENDAR_ID
-from engine.reason.schemas import FamilySummary, Finding, ReasonRun
+from engine.reason.schemas import Adjustment, FamilySummary, Finding, ReasonRun
+from engine.reason.score import Score
 
 TIER_LABEL = {
     "measured": "Measured in your sales history",
@@ -22,6 +23,20 @@ TIER_LABEL = {
     "none": "Direction only",
 }
 CHANNEL_LABEL = {"demand": "Demand", "supply_risk": "Supply risk", "cost": "Cost"}
+BASIS_LABEL = {
+    "measured": "Measured in your sales",
+    "sourced": "Quoted source",
+    "ai_estimate": "AI estimate",
+}
+
+
+def adjusted_run(run: ReasonRun) -> bool:
+    """The adjuster looked at this run (it may have changed nothing)."""
+    return run.adjuster_status in ("ran", "reused", "no_findings")
+
+
+def standing(run: ReasonRun) -> list[Adjustment]:
+    return [a for a in run.adjustments if "finding_dismissed" not in a.flags]
 
 
 def _n(value: float | None) -> str:
@@ -50,9 +65,15 @@ def _sparkline(family: FamilySummary, width: int = 420, height: int = 120) -> st
     """Last 12 months actuals, then the forecast with its ± band, as inline SVG."""
     history = [value for _, value in family.history]
     base = [m.baseline for m in family.months]
-    lows = [m.low if m.low is not None else m.baseline for m in family.months]
-    highs = [m.high if m.high is not None else m.baseline for m in family.months]
-    values = [*history, *base, *lows, *highs]
+    adjusted = [m.adjusted for m in family.months]
+    if all(value is not None for value in adjusted) and family.months:
+        lows = [m.adjusted_low for m in family.months]
+        highs = [m.adjusted_high for m in family.months]
+    else:
+        adjusted = []
+        lows = [m.low if m.low is not None else m.baseline for m in family.months]
+        highs = [m.high if m.high is not None else m.baseline for m in family.months]
+    values = [*history, *base, *lows, *highs, *adjusted]
     top = max(values) if values and max(values) > 0 else 1.0
     count = len(history) + len(base)
     step = width / max(1, count - 1)
@@ -71,14 +92,23 @@ def _sparkline(family: FamilySummary, width: int = 420, height: int = 120) -> st
     joint = (
         point(offset - 1, history[-1]) + " " + point(offset, base[0]) if history and base else ""
     )
+    moved = " ".join(point(offset + i, v) for i, v in enumerate(adjusted))
     return (
         f'<svg viewBox="0 0 {width} {height}" class="spark" role="img" '
         f'aria-label="Last 12 months and forecast with band">'
         f'<polygon points="{band}" class="band"/>'
         f'<polyline points="{actual}" class="actual"/>'
         f'<polyline points="{joint}" class="joint"/>'
-        f'<polyline points="{forecast}" class="forecast"/></svg>'
+        f'<polyline points="{forecast}" class="forecast"/>'
+        + (f'<polyline points="{moved}" class="adjusted"/>' if moved else "")
+        + "</svg>"
     )
+
+
+def _change(baseline: float | None, adjusted: float | None) -> str:
+    if not baseline or adjusted is None or abs(adjusted - baseline) < 0.5:
+        return "–"
+    return f"{100 * (adjusted / baseline - 1):+.1f}%"
 
 
 def finding_title(finding: Finding) -> str:
@@ -128,6 +158,27 @@ def _finding_card(finding: Finding, refs: dict) -> str:
     </div>"""
 
 
+def _adjustment_card(adjustment: Adjustment, findings: dict[str, Finding]) -> str:
+    off = "finding_dismissed" in adjustment.flags
+    who = ", ".join(adjustment.customers) if adjustment.customers else "whole family"
+    based = ", ".join(
+        f"{escape(fid)} {escape(finding_title(findings[fid]))}" if fid in findings else escape(fid)
+        for fid in adjustment.finding_ids
+    )
+    flags = [f for f in adjustment.flags if f != "finding_dismissed"]
+    return f"""
+    <div class="adjustment {"dismissed" if off else ""}">
+      <div class="row"><b>{escape(adjustment.adjustment_id)} · AI-adjusted · {adjustment.period:%b %Y}</b>
+        <span class="tag">{escape(who)}</span>
+        <span class="tag basis {adjustment.basis}">{BASIS_LABEL[adjustment.basis]}</span>
+        {'<span class="tag muted">finding dismissed</span>' if off else ""}</div>
+      <div class="effect">{_n(adjustment.baseline)} → {_n(adjustment.adjusted)} units ·
+        {adjustment.change_pct:+g}% (range {adjustment.low_pct:+g}% to {adjustment.high_pct:+g}%)</div>
+      <p>{escape(adjustment.reasoning)}</p>
+      <div class="flags">based on {based}{(" · checks: " + escape(", ".join(flags))) if flags else ""}</div>
+    </div>"""
+
+
 CSS = """
 :root{--ink:#1f2933;--muted:#6b7785;--line:#e3e7ec;--bg:#f7f8fa;--accent:#2563eb;
 --up:#15803d;--down:#b91c1c;--risk:#b45309}
@@ -149,7 +200,10 @@ padding:10px 12px;margin:10px 0}.finding.supply_risk,.finding.cost{border-left-c
 .finding.dismissed{opacity:.5}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .tag{font-size:12px;background:#eef2f7;border-radius:999px;padding:2px 8px}.tag.muted{color:var(--muted)}
 .effect{font-weight:600;margin:6px 0}.cites{margin:6px 0 0;padding-left:18px;font-size:13px;color:var(--muted)}
-.flags{font-size:12px;color:var(--muted)}blockquote{margin:6px 0;padding-left:10px;border-left:3px solid var(--line);
+.flags{font-size:12px;color:var(--muted)}.adjustment{border:1px solid var(--line);
+border-left:4px solid #0e8a66;border-radius:8px;padding:10px 12px;margin:10px 0;background:#f4fbf8}
+.adjustment.dismissed{opacity:.5}.spark .adjusted{stroke:#0e8a66;stroke-width:2.4}
+.basis.measured{background:#dcf3ea}.basis.sourced{background:#e3e9ff}.basis.ai_estimate{background:#fff1d6}blockquote{margin:6px 0;padding-left:10px;border-left:3px solid var(--line);
 color:var(--muted)}.quiet li,.gaps li{margin:3px 0}footer{margin-top:30px;color:var(--muted);font-size:13px}
 """
 
@@ -167,7 +221,62 @@ def _sources(run: ReasonRun) -> str:
     return "".join(items)
 
 
-def render_html(run: ReasonRun) -> str:
+def _adjuster_banner(run: ReasonRun) -> str:
+    if not adjusted_run(run):
+        return ""
+    base = sum(r.baseline for r in run.adjusted)
+    after = sum(r.adjusted for r in run.adjusted)
+    change = f"{100 * (after / base - 1):+.1f}%" if base else "–"
+    text = (
+        escape(run.adjuster_summary)
+        if run.adjuster_summary
+        else ("No finding gives a reason to change the demand forecast.")
+    )
+    return (
+        f'<div class="summary" style="border-left-color:#0e8a66;margin-top:10px">'
+        f"<b>AI-adjusted forecast: {_n(base)} → {_n(after)} units ({change}) over "
+        f"{len(run.months)} months.</b> {text}</div>"
+    )
+
+
+def _pct_text(value: float | None) -> str:
+    return "–" if value is None else f"{100 * value:.1f}%"
+
+
+def score_html(score: Score | None, names: dict[str, str]) -> str:
+    """Model vs rule band vs AI-adjusted, against actual sales (only when actuals exist)."""
+    if score is None or not score.rows:
+        return ""
+    better, worse, level = score.closer()
+    rows = "".join(
+        f"<tr><td>{escape(names.get(r.family_id, r.family_id))} · {r.period:%b %Y}</td>"
+        f"<td>{_n(r.actual)}</td><td>{_n(r.model)}</td><td>{_n(r.rules)}</td>"
+        f"<td><b>{_n(r.ai)}</b></td>"
+        f"<td>{'AI closer' if r.changed and r.error('ai') < r.error('model') - 0.5 else ('model closer' if r.changed and r.error('ai') > r.error('model') + 0.5 else '–')}</td></tr>"
+        for r in score.rows
+    )
+    notes = "".join(f"<li>{escape(w)}</li>" for w in score.warnings)
+    missing = (
+        f"<li>No actual sales yet for {', '.join(f'{m:%b %Y}' for m in score.missing_months)}.</li>"
+        if score.missing_months
+        else ""
+    )
+    return f"""
+  <h2>Scored against actual sales</h2>
+  <div class="cards">
+    <div class="card"><b>{_pct_text(score.wape("model"))}</b>model error (WAPE)</div>
+    <div class="card"><b>{_pct_text(score.wape("ai"))}</b>AI-adjusted error</div>
+    <div class="card"><b>{_pct_text(score.wape("rules"))}</b>rule band (middle) error</div>
+    <div class="card"><b>{better} / {worse}</b>changed months AI closer / further</div>
+  </div>
+  <p class="sub">On the family-months the AI changed: model {_pct_text(score.wape("model", True))},
+   AI-adjusted {_pct_text(score.wape("ai", True))} ({level} level). Lower is better.</p>
+  <table><tr><th>Family · month</th><th>Actual</th><th>Model</th><th>Rule band middle</th>
+   <th>AI-adjusted</th><th></th></tr>{rows}</table>
+  {f'<ul class="gaps">{notes}{missing}</ul>' if notes or missing else ""}"""
+
+
+def render_html(run: ReasonRun, score: Score | None = None) -> str:
     refs = {ref.id: ref for ref in run.references}
     used = totals(run)
     findings_by_family: dict[str, list[Finding]] = {}
@@ -181,24 +290,49 @@ def render_html(run: ReasonRun) -> str:
         else f"{used['cost']:.4f} {used['currency']}"
     )
     sections = []
+    with_adjuster = adjusted_run(run)
+    by_id = {f.finding_id: f for f in run.findings}
     for family in run.families:
         items = findings_by_family.get(family.family_id, [])
-        rows = "".join(
-            f"<tr><td>{m.period:%b %Y}</td><td>{_n(m.last_year)}</td><td>{_n(m.baseline)}</td>"
-            f"<td>{_n(m.p10)} – {_n(m.p90)}</td><td><b>{_n(m.low)} – {_n(m.high)}</b></td></tr>"
-            for m in family.months
-        )
+        changes = [a for a in run.adjustments if a.family_id == family.family_id]
+        if with_adjuster:
+            rows = "".join(
+                f"<tr><td>{m.period:%b %Y}</td><td>{_n(m.last_year)}</td><td>{_n(m.baseline)}</td>"
+                f"<td><b>{_n(m.adjusted)}</b></td>"
+                f"<td>{_change(m.baseline, m.adjusted)}</td>"
+                f"<td>{_n(m.adjusted_low)} – {_n(m.adjusted_high)}</td>"
+                f"<td>{_n(m.p10)} – {_n(m.p90)}</td></tr>"
+                for m in family.months
+            )
+            head = (
+                "<tr><th>Month</th><th>Same month last year</th><th>Model forecast</th>"
+                "<th>AI-adjusted</th><th>Change</th><th>AI range</th>"
+                "<th>Model range (p10–p90)</th></tr>"
+            )
+            moved = any("finding_dismissed" not in a.flags for a in changes)
+            state = "AI-adjusted" if moved else "forecast unchanged"
+        else:
+            rows = "".join(
+                f"<tr><td>{m.period:%b %Y}</td><td>{_n(m.last_year)}</td><td>{_n(m.baseline)}</td>"
+                f"<td>{_n(m.p10)} – {_n(m.p90)}</td><td><b>{_n(m.low)} – {_n(m.high)}</b></td></tr>"
+                for m in family.months
+            )
+            head = (
+                "<tr><th>Month</th><th>Same month last year</th><th>Forecast</th>"
+                "<th>Model range (p10–p90)</th><th>What-if band</th></tr>"
+            )
+            state = "band applied" if any(active(f) for f in items) else "forecast unchanged"
+        adjustment_cards = "".join(_adjustment_card(a, by_id) for a in changes)
         cards = "".join(_finding_card(f, refs) for f in items) or (
             '<p class="sub">No external driver changes this family\'s forecast this month.</p>'
         )
-        moved = any(active(f) for f in items)
         sections.append(f"""
   <section class="family">
     <div class="family-head"><div><h3>{escape(family.name)}</h3>
-      <div class="sub">{family.series_count} SKUs · {"band applied" if moved else "forecast unchanged"}</div></div>
+      <div class="sub">{family.series_count} SKUs · {state}</div></div>
       {_sparkline(family)}</div>
-    <table><tr><th>Month</th><th>Same month last year</th><th>Forecast</th>
-      <th>Model range (p10–p90)</th><th>What-if band</th></tr>{rows}</table>
+    <table>{head}{rows}</table>
+    {adjustment_cards}
     {cards}
   </section>""")
     quiet = "".join(f"<li><b>{escape(q.driver_id)}</b>: {escape(q.reason)}</li>" for q in run.quiet)
@@ -228,27 +362,55 @@ def render_html(run: ReasonRun) -> str:
   {banner}
   <div class="summary"><b>{escape(result.headline)}.</b>
    {escape(run.summary) if run.summary else ""}</div>
+  {_adjuster_banner(run)}
   {f'<div class="banner"><b>Could not be checked</b><ul>{failed}</ul></div>' if failed else ""}
   <div class="cards">
+    <div class="card"><b>{len(standing(run)) if adjusted_run(run) else "–"}</b>AI forecast changes</div>
     <div class="card"><b>{result.checked}</b>sources checked</div>
     <div class="card"><b>{counts.get("demand", 0)}</b>demand findings</div>
     <div class="card"><b>{result.new_factors}</b>new factors</div>
     <div class="card"><b>{counts.get("supply_risk", 0) + counts.get("cost", 0)}</b>supply / cost alerts</div>
   </div>
   <h2>By product family</h2>
-  <p class="sub">The what-if band shows the forecast under the stated conditions. It is not a
-  probability range; the model range (p10–p90) is the forecasting model's own uncertainty.</p>
+  <p class="sub">{"The AI-adjusted forecast changes the model's numbers only where a checked outside finding gives a reason; the AI range is its plausible span. " if adjusted_run(run) else "The what-if band shows the forecast under the stated conditions. It is not a probability range. "}The model range (p10–p90) is the forecasting model's own uncertainty.</p>
   {"".join(sections)}
+  {score_html(score, {f.family_id: f.name for f in run.families})}
   <h2>Checked, no change</h2><ul class="quiet">{quiet or "<li>–</li>"}</ul>
   <h2>Gaps and limits</h2><ul class="gaps">{gaps or "<li>None</li>"}</ul>
   <h2>Sources checked</h2><ul class="cites">{_sources(run) or "<li>–</li>"}</ul>
   <footer>Run {escape(run.reason_id)} · {escape(run.provider)} {escape(run.model or "")} ·
-   prompt {escape(run.prompt_version)} · cost {escape(cost_text)} · AI proposes, Python checks every
-   number against its evidence tier and computes the bands.</footer>
+   prompt {escape(run.prompt_version)} · cost {escape(cost_text)} · one AI call finds what changed,
+   one sizes the adjusted forecast; Python checks every change against its checked findings.</footer>
 </main></body></html>"""
 
 
-def render_markdown(run: ReasonRun) -> str:
+def score_markdown(score: Score | None, names: dict[str, str]) -> list[str]:
+    if score is None or not score.rows:
+        return []
+    better, worse, level = score.closer()
+    lines = [
+        "",
+        "## Scored against actual sales",
+        "",
+        f"WAPE (lower is better): model {_pct_text(score.wape('model'))}, AI-adjusted "
+        f"{_pct_text(score.wape('ai'))}, rule band middle {_pct_text(score.wape('rules'))}. "
+        f"On the {len([r for r in score.rows if r.changed])} family-months the AI changed: "
+        f"model {_pct_text(score.wape('model', True))}, AI {_pct_text(score.wape('ai', True))}; "
+        f"AI closer in {better}, further in {worse}, level in {level}.",
+        "",
+        "| Family · month | Actual | Model | Rule band middle | AI-adjusted |",
+        "|---|---:|---:|---:|---:|",
+    ]
+    lines += [
+        f"| {names.get(r.family_id, r.family_id)} · {r.period:%b %Y} | {_n(r.actual)} | "
+        f"{_n(r.model)} | {_n(r.rules)} | {_n(r.ai)} |"
+        for r in score.rows
+    ]
+    lines += [f"- {w}" for w in score.warnings]
+    return lines
+
+
+def render_markdown(run: ReasonRun, score: Score | None = None) -> str:
     used = totals(run)
     result = outcome(run)
     lines = [
@@ -265,19 +427,58 @@ def render_markdown(run: ReasonRun) -> str:
         lines += ["", f"> Scenario data: {run.scenario}. Illustrative, not live news."]
     if run.summary:
         lines += ["", run.summary]
+    with_adjuster = adjusted_run(run)
+    if with_adjuster:
+        base = sum(r.baseline for r in run.adjusted)
+        after = sum(r.adjusted for r in run.adjusted)
+        lines += [
+            "",
+            f"**AI-adjusted forecast: {_n(base)} → {_n(after)} units.** "
+            + (run.adjuster_summary or "No finding gives a reason to change the forecast."),
+        ]
+    by_id = {f.finding_id: f for f in run.findings}
     for family in run.families:
-        lines += [
-            "",
-            f"## {family.name} ({family.series_count} SKUs)",
-            "",
-            "| Month | Last year | Forecast | What-if band |",
-            "|---|---:|---:|---:|",
-        ]
-        lines += [
-            f"| {m.period:%b %Y} | {_n(m.last_year)} | {_n(m.baseline)} | "
-            f"{_n(m.low)} – {_n(m.high)} |"
-            for m in family.months
-        ]
+        if with_adjuster:
+            lines += [
+                "",
+                f"## {family.name} ({family.series_count} SKUs)",
+                "",
+                "| Month | Last year | Model forecast | AI-adjusted | Change | AI range |",
+                "|---|---:|---:|---:|---:|---:|",
+            ]
+            lines += [
+                f"| {m.period:%b %Y} | {_n(m.last_year)} | {_n(m.baseline)} | "
+                f"{_n(m.adjusted)} | {_change(m.baseline, m.adjusted)} | "
+                f"{_n(m.adjusted_low)} – {_n(m.adjusted_high)} |"
+                for m in family.months
+            ]
+        else:
+            lines += [
+                "",
+                f"## {family.name} ({family.series_count} SKUs)",
+                "",
+                "| Month | Last year | Forecast | What-if band |",
+                "|---|---:|---:|---:|",
+            ]
+            lines += [
+                f"| {m.period:%b %Y} | {_n(m.last_year)} | {_n(m.baseline)} | "
+                f"{_n(m.low)} – {_n(m.high)} |"
+                for m in family.months
+            ]
+        for a in [a for a in run.adjustments if a.family_id == family.family_id]:
+            who = ", ".join(a.customers) if a.customers else "whole family"
+            based = ", ".join(
+                f"{fid} {finding_title(by_id[fid])}" if fid in by_id else fid
+                for fid in a.finding_ids
+            )
+            off = " (finding dismissed)" if "finding_dismissed" in a.flags else ""
+            lines += [
+                "",
+                f"- **{a.adjustment_id} AI-adjusted {a.period:%b %Y}** · {who} · "
+                f"{_n(a.baseline)} → {_n(a.adjusted)} ({a.change_pct:+g}%, range "
+                f"{a.low_pct:+g}% to {a.high_pct:+g}%) · {BASIS_LABEL[a.basis]} · "
+                f"{a.reasoning} (based on {based}){off}",
+            ]
         for finding in [f for f in run.findings if f.family_id == family.family_id]:
             lines += [
                 "",
@@ -286,6 +487,7 @@ def render_markdown(run: ReasonRun) -> str:
                 f" · {TIER_LABEL[finding.tier]} · {finding.reasoning} "
                 f"(cites {', '.join(finding.citations) or 'none'})",
             ]
+    lines += score_markdown(score, {f.family_id: f.name for f in run.families})
     lines += ["", "## Checked, no change", ""]
     lines += [f"- {q.driver_id}: {q.reason}" for q in run.quiet] or ["- none"]
     if run.not_assessed or run.gaps:

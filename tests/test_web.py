@@ -434,3 +434,31 @@ def test_review_can_cover_only_the_next_month(web):
     assert {b.period.isoformat() for b in run.bands} == {"2027-03-01"}
     assert all(m.isoformat() == "2027-03-01" for f in run.findings for m in f.months)
     assert "Next month: Mar 2027" in page.text
+
+
+def test_review_page_shows_the_ai_adjusted_forecast_next_to_the_model(tmp_path):
+    client = make_client(tmp_path, adjuster=True)
+    seed_store(tmp_path)
+    config = tmp_path / "config" / "clients"
+    config.mkdir(parents=True, exist_ok=True)
+    (config / "testwater.yaml").write_text(
+        yaml.safe_dump(client.model_dump(mode="json", exclude_none=True)), encoding="utf-8"
+    )
+    scenarios = tmp_path / "data" / "demo" / "scenarios"
+    scenarios.mkdir(parents=True)
+    shutil.copy(write_pack(tmp_path), scenarios / "pack.json")
+    model = DraftModel()
+    app = create_app(
+        Workspace(config_dir=config, store_root=tmp_path / "stores"),
+        JobRunner(inline=True),
+        llm_factory=lambda _client: model,
+    )
+    http = TestClient(app)
+    page = _review(http)
+    assert [name for name, _ in model.prompts] == ["reason", "adjust"]
+    assert "Adjusted forecast: what the AI changed and why" in page.text
+    assert "AI-adjusted forecast, total" in page.text and "Measured in your sales" in page.text
+    assert 'class="adjusted"' in page.text  # the adjusted line is drawn on the chart
+    reason_id = str(page.url).rsplit("/", 1)[-1]
+    csv_text = http.get(f"/c/testwater/runs/{reason_id}/download/csv").text
+    assert "ai_adjusted" in csv_text.splitlines()[0]
